@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 /// Drop zone that sends the dropped files with AirDrop.
 struct AirDropZone: View {
     @Bindable var target: DropTarget
+    /// Called when dropped files are handed to AirDrop.
+    let onSend: () -> Void
 
     var body: some View {
         // AirDrop's own blue.
@@ -27,7 +29,10 @@ struct AirDropZone: View {
         .dropZone(isTargeted: target.isTargeted)
         .onDrop(of: [.fileURL], isTargeted: $target.isTargeted) { providers in
             Task { @MainActor in
-                AirDrop.send(await loadFileURLs(from: providers))
+                let urls = await loadFileURLs(from: providers)
+                if AirDrop.send(urls) {
+                    onSend()
+                }
             }
             return true
         }
@@ -36,19 +41,22 @@ struct AirDropZone: View {
 
 @MainActor
 enum AirDrop {
-    static func send(_ urls: [URL]) {
+    /// False, after a beep, when there is nothing AirDrop can send.
+    @discardableResult
+    static func send(_ urls: [URL]) -> Bool {
         guard
             !urls.isEmpty,
             let service = NSSharingService(named: .sendViaAirDrop),
             service.canPerform(withItems: urls)
         else {
             NSSound.beep()
-            return
+            return false
         }
         // This accessory app is never active on its own, and the AirDrop window the
         // service opens only comes to the front while its app is active.
         NSApp.activate()
         service.perform(withItems: urls)
+        return true
     }
 }
 

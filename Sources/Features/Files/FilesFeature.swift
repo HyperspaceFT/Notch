@@ -17,13 +17,26 @@ public final class FilesFeature: NotchFeature {
     private let airDropTarget = DropTarget()
     private let shelfTarget = DropTarget()
 
+    private weak var context: (any NotchContext)?
     private var highlightTask: Task<Void, Never>?
 
     public init() {}
 
+    /// Once files have left the shelf or gone out with AirDrop, the panel leaves
+    /// this tab when it closes; files just dropped on the shelf keep it here, where
+    /// they wait to be taken (also when the drag opened the panel).
+    public func activate(context: any NotchContext) {
+        self.context = context
+        shelf.onHandOff = { [weak self] in
+            self?.context?.setLeavesTabWhenClosed(true)
+        }
+    }
+
     public func deactivate() {
         highlightTask?.cancel()
         highlightTask = nil
+        shelf.onHandOff = nil
+        context = nil
     }
 
     /// Sample files on the shelf, and the AirDrop zone's drop highlight, for
@@ -57,7 +70,13 @@ public final class FilesFeature: NotchFeature {
     }
 
     public func makeExpandedView() -> AnyView? {
-        AnyView(FilesExpandedView(shelf: shelf, airDropTarget: airDropTarget, shelfTarget: shelfTarget))
+        AnyView(FilesExpandedView(
+            shelf: shelf,
+            airDropTarget: airDropTarget,
+            shelfTarget: shelfTarget,
+            onShelve: { [weak self] in self?.context?.setLeavesTabWhenClosed(false) },
+            onSend: { [weak self] in self?.context?.setLeavesTabWhenClosed(true) }
+        ))
     }
 }
 
@@ -65,12 +84,16 @@ private struct FilesExpandedView: View {
     let shelf: FileShelf
     let airDropTarget: DropTarget
     let shelfTarget: DropTarget
+    /// Files were dropped on the shelf.
+    let onShelve: () -> Void
+    /// Files were dropped on the AirDrop zone.
+    let onSend: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            AirDropZone(target: airDropTarget)
+            AirDropZone(target: airDropTarget, onSend: onSend)
                 .frame(width: 130)
-            ShelfCard(shelf: shelf, target: shelfTarget)
+            ShelfCard(shelf: shelf, target: shelfTarget, onShelve: onShelve)
         }
     }
 }
@@ -78,6 +101,7 @@ private struct FilesExpandedView: View {
 private struct ShelfCard: View {
     @Bindable var shelf: FileShelf
     @Bindable var target: DropTarget
+    let onShelve: () -> Void
 
     var body: some View {
         NotchCard {
@@ -125,7 +149,10 @@ private struct ShelfCard: View {
         .onDrop(of: [.fileURL], isTargeted: $target.isTargeted) { providers in
             guard shelf.draggingItemIDs.isEmpty else { return false }
             Task { @MainActor [shelf] in
-                shelf.add(await loadFileURLs(from: providers))
+                let urls = await loadFileURLs(from: providers)
+                guard !urls.isEmpty else { return }
+                shelf.add(urls)
+                onShelve()
             }
             return true
         }

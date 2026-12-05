@@ -401,6 +401,46 @@ final class NotchViewModelTests {
         #expect(model.selectedTabID == "battery")
     }
 
+    @Test func filesShelvedFromADragKeepTheTray() async throws {
+        model.expandedContentLinger = .milliseconds(20)
+        setDropTabs()
+
+        model.expandForDrop()
+        model.setLeavesTabWhenClosed(false, tabID: "files")
+        model.setExpanded(false)
+
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.selectedTabID == "files")
+    }
+
+    @Test func aTabPickedByTheUserIsLeftOnceItsJobIsDone() async throws {
+        model.expandedContentLinger = .milliseconds(20)
+        setDropTabs()
+        model.requestExpand(tabID: "files")
+
+        model.setLeavesTabWhenClosed(true, tabID: "files")
+        // Still shown while open.
+        #expect(model.selectedTabID == "files")
+        model.setExpanded(false)
+
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.selectedTabID == "home")
+    }
+
+    @Test func aClosedPanelLeavesTheTabAtOnce() {
+        setDropTabs()
+        model.selectedTabID = "files"
+
+        // E.g. a shelf item pasted after the panel closed.
+        model.setLeavesTabWhenClosed(true, tabID: "files")
+        #expect(model.selectedTabID == "home")
+
+        // Another feature's tab stays.
+        model.selectedTabID = "battery"
+        model.setLeavesTabWhenClosed(true, tabID: "files")
+        #expect(model.selectedTabID == "battery")
+    }
+
     @Test func reopeningADropPanelBeforeItIsGoneStaysOnTheTray() async throws {
         model.expandedContentLinger = .milliseconds(20)
         setDropTabs()

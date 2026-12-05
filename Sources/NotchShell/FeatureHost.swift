@@ -93,4 +93,8 @@ private final class FeatureContext: NotchContext {
     func requestExpand(detail: AnyView) {
         model?.requestExpand(detail: detail, featureID: featureID)
     }
+
+    func setLeavesTabWhenClosed(_ leaves: Bool) {
+        model?.setLeavesTabWhenClosed(leaves, tabID: featureID)
+    }
 }

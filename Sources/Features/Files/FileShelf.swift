@@ -33,6 +33,10 @@ final class FileShelf {
         didSet { UserDefaults.standard.set(removesAfterPaste, forKey: Self.removesAfterPasteKey) }
     }
 
+    /// Called when files leave for somewhere else: dragged out and dropped there,
+    /// or pasted. Not for the shelf's own items dropped back on it.
+    @ObservationIgnored var onHandOff: (() -> Void)?
+
     @ObservationIgnored private(set) lazy var dragSource = ShelfDragSource(shelf: self)
     /// Providers behind the general pasteboard's lazy file URL, keyed by their token.
     /// Held until the pasteboard lets go of them, even after the data was requested:
@@ -148,11 +152,13 @@ final class FileShelf {
         guard !draggingItemIDs.isEmpty else { return }
         let ids = draggingItemIDs
         draggingItemIDs = []
-        if !operation.isEmpty && removesAfterPaste {
+        guard !operation.isEmpty else { return }
+        if removesAfterPaste {
             for id in ids {
                 remove(id)
             }
         }
+        onHandOff?()
     }
 
     /// Puts the items' file URLs on the general pasteboard. Each URL is provided
@@ -166,6 +172,7 @@ final class FileShelf {
                 if self.removesAfterPaste {
                     self.remove(id)
                 }
+                self.onHandOff?()
             } onFinished: { [weak self] token in
                 self?.pasteProviders.removeValue(forKey: token)
             }

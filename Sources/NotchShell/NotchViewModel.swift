@@ -119,6 +119,8 @@ final class NotchViewModel {
     var selectedTabID: String? {
         didSet {
             guard selectedTabID != oldValue else { return }
+            // Picking a tab, or moving off it, settles what the next opening shows.
+            tabLeftWhenClosed = nil
             rememberShownTrailingTab()
             onSelectedTabChange?()
         }
@@ -135,10 +137,11 @@ final class NotchViewModel {
     /// selecting a tab does not move the buttons under the pointer
     /// (`trailingTabRow`).
     private var openTrailingTabOrder: [String]?
-    /// The tab a drag opened the panel on (`expandForDrop`). Once the panel has
-    /// closed, the next opening starts on the first visible tab (Home) instead,
-    /// unless the user picked another tab meanwhile (`returnFromDropTab`).
-    private var dropOpenedTabID: String?
+    /// A tab to leave once the panel has closed, so the next opening starts on the
+    /// first visible tab (Home) instead (`leaveTabIfDone`). Set when a drag opens
+    /// the panel on its tab (`expandForDrop`) and by the tab's feature
+    /// (`setLeavesTabWhenClosed`); cleared when the selection changes.
+    private var tabLeftWhenClosed: String?
 
     /// When false, the hover controller leaves the state alone (debug pinning).
     var isHoverEnabled = true
@@ -441,7 +444,7 @@ final class NotchViewModel {
             self.isExpandedContentMounted = false
             self.hasExpandedContentAppeared = false
             self.detail = nil
-            self.returnFromDropTab()
+            self.leaveTabIfDone()
         }
     }
 
@@ -541,16 +544,35 @@ final class NotchViewModel {
     func expandForDrop() {
         let dropTabID = visibleTabs.first(where: \.opensOnDrag)?.id
         requestExpand(tabID: dropTabID)
-        dropOpenedTabID = dropTabID
+        // The drag chose the tab, not the user: unless its feature keeps it
+        // (`setLeavesTabWhenClosed`), the panel leaves it once closed.
+        tabLeftWhenClosed = dropTabID
+    }
+
+    /// With `leaves`, the panel leaves `tabID` once it has closed, so the next
+    /// opening starts on the first visible tab; a closed panel whose content is gone
+    /// leaves it at once. Without, it keeps `tabID`, undoing an earlier call or a
+    /// drag's opening (`expandForDrop`). Picking a tab cancels either.
+    func setLeavesTabWhenClosed(_ leaves: Bool, tabID: String) {
+        guard leaves else {
+            if tabLeftWhenClosed == tabID {
+                tabLeftWhenClosed = nil
+            }
+            return
+        }
+        tabLeftWhenClosed = tabID
+        if !isExpandedContentMounted {
+            leaveTabIfDone()
+        }
     }
 
     /// Run once the collapsed panel's content is gone, so the switch is not seen:
-    /// a panel a drag opened on the file tray returns to the first visible tab,
-    /// rather than reopening on the tray every time after a transfer. Left alone
-    /// when the user moved to another tab before it closed.
-    private func returnFromDropTab() {
-        defer { dropOpenedTabID = nil }
-        guard let dropOpenedTabID, selectedTab?.id == dropOpenedTabID else { return }
+    /// a tab the panel is to leave (`tabLeftWhenClosed`) gives way to the first
+    /// visible tab, e.g. the file tray once files were taken off it, rather than
+    /// the panel reopening on it every time. Left alone when another tab shows.
+    private func leaveTabIfDone() {
+        defer { tabLeftWhenClosed = nil }
+        guard let tabLeftWhenClosed, selectedTab?.id == tabLeftWhenClosed else { return }
         selectedTabID = visibleTabs.first?.id
     }
 

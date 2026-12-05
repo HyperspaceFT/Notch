@@ -107,6 +107,19 @@ struct FileShelfTests {
         #expect(shelf.draggingItemIDs.isEmpty)
         #expect(shelf.items.count == 5)
     }
+
+    @Test func onlyADragThatDropsSomewhereHandsOff() {
+        var handOffs = 0
+        shelf.onHandOff = { handOffs += 1 }
+
+        shelf.beginDrag([ids[0]])
+        shelf.endDrag(operation: [])
+        #expect(handOffs == 0)
+
+        shelf.beginDrag([ids[0]])
+        shelf.endDrag(operation: .copy)
+        #expect(handOffs == 1)
+    }
 }
 
 @MainActor
