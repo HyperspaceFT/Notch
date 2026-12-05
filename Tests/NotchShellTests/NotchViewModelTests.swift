@@ -360,6 +360,59 @@ final class NotchViewModelTests {
         #expect(model.selectedTabID == "files")
     }
 
+    private func setDropTabs() {
+        model.setTabs([
+            .init(id: "home", title: { "主页" }, symbol: { "house" }, content: AnyView(EmptyView())),
+            .init(id: "files", title: { "文件" }, symbol: { "folder" }, opensOnDrag: true, content: AnyView(EmptyView())),
+            .init(id: "battery", title: { "电池" }, symbol: { "battery.75percent" }, content: AnyView(EmptyView())),
+        ])
+    }
+
+    @Test func aPanelADragOpenedReturnsToTheFirstTabOnceClosed() async throws {
+        model.expandedContentLinger = .milliseconds(20)
+        setDropTabs()
+        model.selectedTabID = "battery"
+
+        model.expandForDrop()
+        #expect(model.selectedTabID == "files")
+        model.setExpanded(false)
+        // Still on the tray while its content rises out of sight.
+        #expect(model.selectedTabID == "files")
+
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.selectedTabID == "home")
+
+        // An ordinary opening of the files tab is remembered as before.
+        model.requestExpand(tabID: "files")
+        model.setExpanded(false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.selectedTabID == "files")
+    }
+
+    @Test func aDropPanelKeepsATabTheUserPickedBeforeClosing() async throws {
+        model.expandedContentLinger = .milliseconds(20)
+        setDropTabs()
+
+        model.expandForDrop()
+        model.selectedTabID = "battery"
+        model.setExpanded(false)
+
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.selectedTabID == "battery")
+    }
+
+    @Test func reopeningADropPanelBeforeItIsGoneStaysOnTheTray() async throws {
+        model.expandedContentLinger = .milliseconds(20)
+        setDropTabs()
+
+        model.expandForDrop()
+        model.setExpanded(false)
+        model.setExpanded(true)
+
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.selectedTabID == "files")
+    }
+
     @Test func dragKeepsTheSelectedTabWhenNoneTakesDrops() {
         model.setTabs([
             .init(id: "home", title: { "主页" }, symbol: { "house" }, content: AnyView(EmptyView())),

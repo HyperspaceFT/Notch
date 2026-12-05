@@ -135,6 +135,10 @@ final class NotchViewModel {
     /// selecting a tab does not move the buttons under the pointer
     /// (`trailingTabRow`).
     private var openTrailingTabOrder: [String]?
+    /// The tab a drag opened the panel on (`expandForDrop`). Once the panel has
+    /// closed, the next opening starts on the first visible tab (Home) instead,
+    /// unless the user picked another tab meanwhile (`returnFromDropTab`).
+    private var dropOpenedTabID: String?
 
     /// When false, the hover controller leaves the state alone (debug pinning).
     var isHoverEnabled = true
@@ -437,6 +441,7 @@ final class NotchViewModel {
             self.isExpandedContentMounted = false
             self.hasExpandedContentAppeared = false
             self.detail = nil
+            self.returnFromDropTab()
         }
     }
 
@@ -534,7 +539,19 @@ final class NotchViewModel {
     /// Expands the island for content dragged onto the notch, on the first visible
     /// tab that takes drops (the selected tab when none does).
     func expandForDrop() {
-        requestExpand(tabID: visibleTabs.first(where: \.opensOnDrag)?.id)
+        let dropTabID = visibleTabs.first(where: \.opensOnDrag)?.id
+        requestExpand(tabID: dropTabID)
+        dropOpenedTabID = dropTabID
+    }
+
+    /// Run once the collapsed panel's content is gone, so the switch is not seen:
+    /// a panel a drag opened on the file tray returns to the first visible tab,
+    /// rather than reopening on the tray every time after a transfer. Left alone
+    /// when the user moved to another tab before it closed.
+    private func returnFromDropTab() {
+        defer { dropOpenedTabID = nil }
+        guard let dropOpenedTabID, selectedTab?.id == dropOpenedTabID else { return }
+        selectedTabID = visibleTabs.first?.id
     }
 
     /// Adds an activity, replacing any existing one with the same feature and id.
