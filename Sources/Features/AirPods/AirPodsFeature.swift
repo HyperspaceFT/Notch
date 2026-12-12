@@ -227,13 +227,13 @@ final class AirPodsModel {
     @ObservationIgnored private var audio: AirPodsAudioDevice?
     @ObservationIgnored private var connectPoll: Task<Void, Never>?
     @ObservationIgnored private var viewPoll: Task<Void, Never>?
-    /// Whether the expanded panel holds the AirPods view (`startViewPoll` and
+    /// Whether the expanded panel shows the AirPods view (`startViewPoll` and
     /// `stopViewPoll`), whether or not a poll runs: a sample or no device starts none.
     @ObservationIgnored private var isViewShown = false
 
     func connect(_ device: IOBluetoothDevice, product: AirPodsProduct) {
         // The view poll keeps running when another pair takes over: the tab stays
-        // on screen without a new onAppear, and the poll reads the new device. After
+        // selected without a visibility change, and the poll reads the new device. After
         // a sample or no device none runs, so one starts below if the view is shown.
         connectPoll?.cancel()
         connectPoll = nil
@@ -321,8 +321,7 @@ final class AirPodsModel {
         listeningMode = mode
     }
 
-    /// Refreshes every second while the expanded panel holds the AirPods view,
-    /// selected or not: the panel keeps every visible tab's view in place.
+    /// Refreshes immediately on selection, then every second while selected.
     func startViewPoll() {
         isViewShown = true
         guard viewPoll == nil, device != nil else { return }
@@ -358,7 +357,10 @@ final class AirPodsModel {
             for _ in 0..<Self.connectPollCount {
                 try? await Task.sleep(for: Self.pollInterval)
                 guard !Task.isCancelled, let self else { return }
-                refresh()
+                // The selected tab already reads the battery with its controls.
+                if viewPoll == nil, let device, let connection {
+                    battery = device.airPodsBattery(for: connection.product)
+                }
                 if hasBudLevels { break }
             }
             self?.connectPoll = nil
@@ -424,6 +426,7 @@ private struct AirPodsActivityTrailing: View {
 
 private struct AirPodsExpandedView: View {
     let model: AirPodsModel
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     var body: some View {
         HStack(spacing: 10) {
@@ -439,7 +442,13 @@ private struct AirPodsExpandedView: View {
                 AirPodsControlsView(model: model)
             }
         }
-        .onAppear { model.startViewPoll() }
+        .onChange(of: isVisible, initial: true) {
+            if isVisible {
+                model.startViewPoll()
+            } else {
+                model.stopViewPoll()
+            }
+        }
         .onDisappear { model.stopViewPoll() }
     }
 }

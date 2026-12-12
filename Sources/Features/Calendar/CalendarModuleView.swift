@@ -15,6 +15,7 @@ struct CalendarModuleView: View {
     let feeds: SubscriptionFeeds
     let state: AgendaCardState
     let size: CGSize
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     /// How often the module checks whether a feed needs downloading.
     static let checkInterval: Duration = .seconds(60)
@@ -22,7 +23,7 @@ struct CalendarModuleView: View {
 
     var body: some View {
         // Redrawn every minute, so ended events drop off and "Now" moves on.
-        TimelineView(.everyMinute) { context in
+        TimelineView(NotchTimelineSchedule(.everyMinute, paused: !isVisible)) { context in
             let days = agenda(at: context.date)
             // Tinted by the calendar of the first event listed: one going on or the next.
             NotchCard(tint: days.first?.entries.first?.event.color.color) {
@@ -39,12 +40,10 @@ struct CalendarModuleView: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        // SwiftUI cancels this when the module leaves the screen, such as when the
-        // panel collapses, so this loop downloads no feed while the island is
-        // closed (the reminder loop in `CalendarFeature` may, while reminders are on).
-        // It starts over when the source changes, so a feed newly included is
-        // checked at once.
-        .task(id: settings.source) {
+        // Check newly included feeds at once. The separate reminder loop in
+        // CalendarFeature may still download feeds while Home is hidden.
+        .task(id: isVisible ? settings.source : nil) {
+            guard isVisible, !Task.isCancelled else { return }
             let source = settings.source
             if CalendarCardState.shouldRequestAccess(
                 source: source,

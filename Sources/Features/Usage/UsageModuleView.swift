@@ -98,6 +98,7 @@ struct UsageModuleView: View {
     let hover: UsageModuleHover
     let size: CGSize
     let openTab: @MainActor () -> Void
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     /// The narrowest the module gets, so the bubble's words do not break mid-word.
     nonisolated static let minimumWidth: CGFloat = 68
@@ -132,7 +133,7 @@ struct UsageModuleView: View {
     var body: some View {
         Button(action: openTab) {
             // Redrawn every minute, so the reset times count down.
-            TimelineView(.everyMinute) { context in
+            TimelineView(NotchTimelineSchedule(.everyMinute, paused: !isVisible)) { context in
                 let level = model.worstLevel
                 NotchCard(tint: level == .normal ? nil : level.color) {
                     content

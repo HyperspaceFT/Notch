@@ -10,6 +10,7 @@ import SwiftUI
 struct WeatherModuleView: View {
     let model: WeatherModel
     let size: CGSize
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     /// How often the module checks whether the report needs a refresh.
     static let checkInterval: Duration = .seconds(60)
@@ -17,7 +18,7 @@ struct WeatherModuleView: View {
     var body: some View {
         // Redrawn every minute, so the hours move on and the shown period
         // changes on time.
-        TimelineView(.everyMinute) { context in
+        TimelineView(NotchTimelineSchedule(.everyMinute, paused: !isVisible)) { context in
             let forecast = forecast(at: context.date)
             let summary = forecast?.summary
             // Tinted by the sky the summary shows.
@@ -27,9 +28,9 @@ struct WeatherModuleView: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        // SwiftUI cancels this when the module leaves the screen, such as when the
-        // panel collapses.
-        .task {
+        // Check again as soon as Home returns, even if it stayed mounted.
+        .task(id: isVisible) {
+            guard isVisible else { return }
             while !Task.isCancelled {
                 model.refreshIfNeeded()
                 try? await Task.sleep(for: Self.checkInterval)

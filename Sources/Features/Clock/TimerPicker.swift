@@ -51,6 +51,14 @@ enum MinuteRuler {
         minute(at: position + Double(offset / spacing))
     }
 
+    /// Keep one extra tick on each side for partially clipped ticks during a slide.
+    static func visibleMinutes(at position: Double, width: CGFloat) -> ClosedRange<Int> {
+        let center = minute(at: position)
+        let bounds = CountdownTimer.setterMinutes
+        let radius = Int(ceil(max(0, width) / (2 * spacing))) + 1
+        return max(bounds.lowerBound, center - radius)...min(bounds.upperBound, center + radius)
+    }
+
     /// How much a tick `distance` minutes from the ruler's position stands out:
     /// 1 at the position, falling along half a cosine wave to 0 at
     /// `falloffRadius` and beyond, so the heights ease into the normal ones.
@@ -240,12 +248,14 @@ private struct MinuteRulerTicks: View, Animatable {
     }
 
     var body: some View {
-        ZStack {
-            ForEach(CountdownTimer.setterMinutes, id: \.self) { minute in
-                Capsule()
-                    .fill(timerColor.mix(with: .black, by: MinuteRuler.dimming(ofTick: minute, position: position)))
-                    .frame(width: MinuteRuler.tickWidth, height: MinuteRuler.height(ofTick: minute, position: position))
-                    .offset(x: CGFloat(Double(minute) - position) * MinuteRuler.spacing)
+        Canvas { context, size in
+            let width = MinuteRuler.tickWidth
+            for minute in MinuteRuler.visibleMinutes(at: position, width: size.width) {
+                let height = MinuteRuler.height(ofTick: minute, position: position)
+                let x = size.width / 2 + CGFloat(Double(minute) - position) * MinuteRuler.spacing
+                let rect = CGRect(x: x - width / 2, y: (size.height - height) / 2, width: width, height: height)
+                let color = timerColor.mix(with: .black, by: MinuteRuler.dimming(ofTick: minute, position: position))
+                context.fill(Path(roundedRect: rect, cornerRadius: width / 2), with: .color(color))
             }
         }
     }

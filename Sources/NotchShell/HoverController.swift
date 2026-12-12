@@ -190,7 +190,7 @@ final class HoverController {
         )
     }
 
-    /// For the hovered or expanded island, whose frame already has its final size.
+    /// For the hovered island, whose frame already has its final size.
     private func isInsideIsland(_ point: CGPoint, margin: CGFloat) -> Bool {
         model.islandScreenFrame
             .insetBy(dx: -margin, dy: -margin)
@@ -208,7 +208,7 @@ final class HoverController {
     /// pointer is inside the current frame.
     private func isInsideExpandedIsland(_ point: CGPoint) -> Bool {
         let current = model.islandScreenFrame
-        if isInsideIsland(point, margin: Self.exitMargin) {
+        if current.insetBy(dx: -Self.exitMargin, dy: -Self.exitMargin).contains(point) {
             frameWithPointer = current
             return true
         }

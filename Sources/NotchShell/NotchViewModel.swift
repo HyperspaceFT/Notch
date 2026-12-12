@@ -350,9 +350,10 @@ final class NotchViewModel {
 
     /// Frame size of the `NotchShape`, i.e. the body plus both ears.
     var islandSize: CGSize {
-        CGSize(
-            width: NotchShape.frameWidth(bodyWidth: bodySize.width, topCornerRadius: topCornerRadius),
-            height: bodySize.height
+        let size = bodySize
+        return CGSize(
+            width: NotchShape.frameWidth(bodyWidth: size.width, topCornerRadius: topCornerRadius),
+            height: size.height
         )
     }
 

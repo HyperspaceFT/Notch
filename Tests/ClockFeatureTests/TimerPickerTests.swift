@@ -24,6 +24,30 @@ struct MinuteRulerTests {
         #expect(MinuteRuler.position(2, movedBy: 10 * spacing) == 0)
     }
 
+    @Test(arguments: [0.0, 0.0625, 59.1875, 60.8125, 119.9375, 120.0])
+    func theVisibleRangeKeepsPartiallyClippedTicks(position: Double) {
+        let minutes = CountdownTimer.setterMinutes
+        let widths: [CGFloat] = [1, 492, 1024]
+        for width in widths {
+            let range = MinuteRuler.visibleMinutes(at: position, width: width)
+            #expect(minutes.contains(range.lowerBound) && minutes.contains(range.upperBound))
+
+            // Check every tick at its original offset. At 492 points, the two
+            // middle positions put a tick half a point beyond opposite edges.
+            let visible = minutes.filter { minute in
+                let offset = CGFloat(Double(minute) - position) * MinuteRuler.spacing
+                return abs(offset) < width / 2 + MinuteRuler.tickWidth / 2
+            }
+            #expect(visible.allSatisfy { range.contains($0) }, "Width: \(width)")
+            if width == 492 {
+                #expect(range.count <= visible.count + 8)
+            }
+        }
+
+        let zeroWidth = MinuteRuler.visibleMinutes(at: position, width: 0)
+        #expect(minutes.contains(zeroWidth.lowerBound) && minutes.contains(zeroWidth.upperBound))
+    }
+
     @Test func aClickSelectsTheTickUnderThePointer() {
         let spacing = MinuteRuler.spacing
         #expect(MinuteRuler.minute(atOffset: 0, from: 25) == 25)

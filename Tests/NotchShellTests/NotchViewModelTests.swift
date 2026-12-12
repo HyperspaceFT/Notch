@@ -621,6 +621,28 @@ final class NotchViewModelTests {
         #expect(model.bodySize.width == 520)
     }
 
+    @Test func expandedScreenFrameReadsTheTabsCurrentWidthOncePerCall() {
+        var width: CGFloat = 640
+        var widthReads = 0
+        model.setTabs([
+            .init(id: "home", title: { "主页" }, symbol: { "house" }, expandedWidth: {
+                widthReads += 1
+                return width
+            }, content: AnyView(EmptyView())),
+        ])
+        model.setExpanded(true)
+
+        let readsBefore = widthReads
+        let firstFrame = model.islandScreenFrame
+        #expect(widthReads == readsBefore + 1)
+        #expect(firstFrame.width == NotchShape.frameWidth(bodyWidth: 640, topCornerRadius: NotchTheme.expandedTopRadius))
+
+        width = 760
+        let secondFrame = model.islandScreenFrame
+        #expect(widthReads == readsBefore + 2)
+        #expect(secondFrame.width == NotchShape.frameWidth(bodyWidth: 760, topCornerRadius: NotchTheme.expandedTopRadius))
+    }
+
     @Test func aWideTabLeavesTheCollapsedAndActivitySizesAlone() {
         model.setTabs([
             .init(id: "home", title: { "主页" }, symbol: { "house" }, expandedWidth: { 760 }, content: AnyView(EmptyView())),

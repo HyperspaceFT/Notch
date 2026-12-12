@@ -3,7 +3,7 @@ import NotchKit
 import Observation
 
 /// Each provider's usage and how its last refresh went. Refreshes only when a
-/// usage view asks (`refreshIfNeeded`, from their minute loops while mounted),
+/// usage view asks (`refreshIfNeeded`, from the visible gauge or Home module),
 /// the settings pane appears, a provider is turned on, a sign-in window closes,
 /// or Retry is pressed; nothing runs while no usage view is on screen. Reports
 /// stay in memory.

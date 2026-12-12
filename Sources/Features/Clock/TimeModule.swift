@@ -51,6 +51,7 @@ private struct TimeModuleView: View {
     let hover: TimeCardHover
     let showsSeconds: Bool
     let openTimer: @MainActor () -> Void
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     private static let minuteStyle = Date.FormatStyle(locale: Locale(identifier: "zh_CN"))
         .hour(.twoDigits(amPM: .omitted))
@@ -126,8 +127,9 @@ private struct TimeModuleView: View {
 
     private var clock: some View {
         NotchCard {
-            // Ticks once per second; SwiftUI pauses it while the view is off screen.
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            // Align to wall-clock boundaries, even when the card appears mid-minute.
+            let schedule = PeriodicTimelineSchedule(from: Date(timeIntervalSinceReferenceDate: 0), by: showsSeconds ? 1 : 60)
+            TimelineView(NotchTimelineSchedule(schedule, paused: !isVisible)) { context in
                 // Formatted to strings first: `Text(_:format:)` would use the
                 // environment's locale instead of the styles' own.
                 VStack(spacing: 2) {

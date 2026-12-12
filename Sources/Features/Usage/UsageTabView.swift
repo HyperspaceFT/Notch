@@ -5,6 +5,7 @@ import SwiftUI
 /// The Usage tab: one card per displayed provider, side by side at equal widths.
 struct UsageTabView: View {
     let model: UsageModel
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     static let cardSpacing: CGFloat = 10
     /// From this width a card lays its windows side by side; narrower, it stacks them.
@@ -16,7 +17,7 @@ struct UsageTabView: View {
             let count = CGFloat(max(providers.count, 1))
             let cardWidth = (proxy.size.width - Self.cardSpacing * (count - 1)) / count
             // Redrawn every minute, so the reset times count down.
-            TimelineView(.everyMinute) { context in
+            TimelineView(NotchTimelineSchedule(.everyMinute, paused: !isVisible)) { context in
                 HStack(spacing: Self.cardSpacing) {
                     ForEach(providers, id: \.self) { provider in
                         UsageProviderCard(
@@ -30,7 +31,6 @@ struct UsageTabView: View {
                 }
             }
         }
-        .modifier(UsageRefreshLoop(model: model))
     }
 }
 

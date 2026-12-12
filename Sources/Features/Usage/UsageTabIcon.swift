@@ -17,6 +17,9 @@ struct UsageTabIcon: View {
         )
         .frame(width: 18, height: 18)
         .animation(.smooth, value: percent)
+        // The gauge is present whenever the tab is selected and can also be
+        // shown on its own while another tab is selected.
+        .modifier(UsageRefreshLoop(model: model))
     }
 }
 

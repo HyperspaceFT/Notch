@@ -22,6 +22,7 @@ struct NotchRootView: View {
             bottomCornerRadii: model.bottomCornerRadii
         )
         let isExpanded = model.state == .expanded
+        let islandSize = model.islandSize
         let wingsActivity: NotchActivity? = if isExpanded && model.detail != nil {
             // A detail covers the tab buttons' band and has no tab for heroes to
             // fly into, so they leave with their wings. Once it collapses, the
@@ -56,7 +57,7 @@ struct NotchRootView: View {
         // The expanded panel is the overlay below, which outlives the state; the
         // activity's wings are the overlay above it.
         Color.clear
-        .frame(width: model.islandSize.width, height: model.islandSize.height, alignment: .top)
+        .frame(width: islandSize.width, height: islandSize.height, alignment: .top)
         .overlay(alignment: .top) {
             if model.isExpandedContentMounted {
                 ExpandedIslandView(model: model, activityMorph: morph, trailingTabRowScroll: trailingTabRowScroll)
@@ -87,6 +88,7 @@ struct NotchRootView: View {
                 ActivityRimView(
                     rim: rim,
                     isRetracted: isRimRetracted,
+                    outlineAnimation: animation(for: model.state),
                     topCornerRadius: model.topCornerRadius,
                     bottomCornerRadii: model.bottomCornerRadii
                 )
@@ -382,6 +384,7 @@ private struct ActivityWingsView: View {
 private struct ActivityRimView: View {
     let rim: NotchActivityRim
     let isRetracted: Bool
+    let outlineAnimation: Animation
     let topCornerRadius: CGFloat
     let bottomCornerRadii: CGSize
 
@@ -410,7 +413,7 @@ private struct ActivityRimView: View {
             horizon: 0
         )
         GeometryReader { proxy in
-            TimelineView(Self.schedule) { context in
+            TimelineView(NotchTimelineSchedule(Self.schedule, paused: isRetracted)) { context in
                 // Aimed at the end of the second this tick starts, which the step
                 // reaches as the next tick arrives.
                 let fraction = clamped(rim.fraction(context.date.addingTimeInterval(1)))
@@ -435,6 +438,9 @@ private struct ActivityRimView: View {
                     $0.opacity(isRetracted ? 0 : 1)
                 }
                 .opacity(rim.isDimmed() ? 0.45 : 1)
+                // Resuming can change the fraction in the same update. The band
+                // must return with the outline rather than take a whole tick.
+                .animation(outlineAnimation, value: isRetracted)
                 .animation(animates ? .linear(duration: 1) : nil, value: fraction)
             }
         }
@@ -490,6 +496,7 @@ private struct ExpandedIslandView: View {
                     .id(detail.sequence)
             } else {
                 header
+                    .environment(\.notchContentIsVisible, model.isExpanded)
                 content
             }
         }
@@ -653,11 +660,13 @@ private struct ExpandedIslandView: View {
                 .foregroundStyle(NotchTheme.secondaryText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            let selectedIndex = tabs.firstIndex { $0.id == model.selectedTab?.id } ?? 0
+            let selectedID = model.selectedTab?.id
+            let selectedIndex = tabs.firstIndex { $0.id == selectedID } ?? 0
             ZStack {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                     let isSelected = index == selectedIndex
                     tab.content
+                        .environment(\.notchContentIsVisible, isSelected && model.isExpanded)
                         .environment(
                             \.notchTabMorph,
                             NotchTabMorph(namespace: tabMorph, tabID: tab.id, shownTabID: tabs[selectedIndex].id)

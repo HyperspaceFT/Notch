@@ -11,10 +11,7 @@ struct NowPlayingDetailView: View {
 
     /// The panel keeps every tab's view in place and shows one; the clocks of
     /// this one stop while another is shown.
-    private var isShown: Bool {
-        guard let morph else { return true }
-        return morph.tabID == morph.shownTabID
-    }
+    @Environment(\.notchContentIsVisible) private var isShown
 
     /// The wing's cover and wave stand in for this tab's own, which then only
     /// hold their places (`notchMorphSlot`).

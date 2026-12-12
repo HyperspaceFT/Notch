@@ -118,12 +118,14 @@ public struct UsageProviderLogo: View {
 /// loop when the view goes, such as when the panel collapses.
 struct UsageRefreshLoop: ViewModifier {
     let model: UsageModel
+    @Environment(\.notchContentIsVisible) private var isVisible
 
-    /// How often a mounted view checks whether a provider is due.
+    /// How often a visible view checks whether a provider is due.
     static let checkInterval: Duration = .seconds(60)
 
     func body(content: Content) -> some View {
-        content.task {
+        content.task(id: isVisible) {
+            guard isVisible else { return }
             while !Task.isCancelled {
                 model.refreshIfNeeded()
                 try? await Task.sleep(for: Self.checkInterval)

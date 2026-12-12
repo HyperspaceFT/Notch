@@ -81,11 +81,12 @@ func timerStatus(_ timer: CountdownTimer) -> String {
 struct CountdownTimeline<Content: View>: View {
     let timer: CountdownTimer
     @ViewBuilder let content: (Date) -> Content
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     var body: some View {
         if let endDate = timer.endDate {
             let anchor = endDate.addingTimeInterval(-(max(endDate.timeIntervalSinceNow, 0).rounded(.up) + 1) + 0.05)
-            TimelineView(.periodic(from: anchor, by: 1)) { context in
+            TimelineView(NotchTimelineSchedule(.periodic(from: anchor, by: 1), paused: !isVisible)) { context in
                 // The first entry is the latest tick, up to a second old: drawn at
                 // its date, a fresh five-minute timer would read "5:01".
                 content(max(context.date, Date()))

@@ -250,7 +250,7 @@ private struct WaveIcon: View {
         let isPlaying = model.isPlaying
         let isHovered = model.isPulseHovered && isButton
         ZStack {
-            WaveStrands(model: model, isActive: isActive)
+            WaveStrands(model: model, isActive: isActive && !isHovered)
                 .blur(radius: isHovered ? 4 : 0)
                 .opacity(isHovered ? 0 : 1)
 

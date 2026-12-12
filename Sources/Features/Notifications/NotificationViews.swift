@@ -166,6 +166,7 @@ struct NotificationsTabView: View {
     let inbox: NotificationInbox
     let apps: NotificationAppResolver
     let open: @MainActor (NotificationItem) -> Void
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     /// Height of the fade at the bottom, where a list longer than the card is cut off.
     private static let fadeHeight: CGFloat = 14
@@ -202,7 +203,7 @@ struct NotificationsTabView: View {
 
     private var list: some View {
         // Redrawn every minute, so "now" turns into "1 min. ago" and onwards.
-        TimelineView(.everyMinute) { context in
+        TimelineView(NotchTimelineSchedule(.everyMinute, paused: !isVisible)) { context in
             let language = Localization.shared.language
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {

@@ -11,6 +11,7 @@ struct RemindersView: View {
     let store: RemindersStore
     let state: RemindersCardState
     let size: CGSize
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     static let wideThreshold: CGFloat = 260
     /// How often the card checks whether access changed in System Settings.
@@ -18,7 +19,7 @@ struct RemindersView: View {
 
     var body: some View {
         // Redrawn every minute, so due dates roll over and turn overdue.
-        TimelineView(.everyMinute) { context in
+        TimelineView(NotchTimelineSchedule(.everyMinute, paused: !isVisible)) { context in
             // Tinted by the list of the first reminder listed.
             NotchCard(tint: store.items.first?.color.color) {
                 content(now: context.date)
@@ -29,7 +30,8 @@ struct RemindersView: View {
         // Never asks for access by itself, unlike the calendar module: that one
         // already prompts on the first expand, and two system prompts at once
         // would be confusing. Only the card's "Allow" asks.
-        .task {
+        .task(id: isVisible) {
+            guard isVisible else { return }
             while !Task.isCancelled {
                 store.refreshAccess()
                 store.fetchIfNeeded()
