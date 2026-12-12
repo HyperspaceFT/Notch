@@ -8,8 +8,6 @@ import UniformTypeIdentifiers
 /// Drop zone that sends the dropped files with AirDrop.
 struct AirDropZone: View {
     @Bindable var target: DropTarget
-    /// Called when dropped files are handed to AirDrop.
-    let onSend: () -> Void
 
     var body: some View {
         // AirDrop's own blue.
@@ -30,9 +28,7 @@ struct AirDropZone: View {
         .onDrop(of: [.fileURL], isTargeted: $target.isTargeted) { providers in
             Task { @MainActor in
                 let urls = await loadFileURLs(from: providers)
-                if AirDrop.send(urls) {
-                    onSend()
-                }
+                AirDrop.send(urls)
             }
             return true
         }

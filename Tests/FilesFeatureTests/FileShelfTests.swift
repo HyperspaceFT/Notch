@@ -108,17 +108,48 @@ struct FileShelfTests {
         #expect(shelf.items.count == 5)
     }
 
-    @Test func onlyADragThatDropsSomewhereHandsOff() {
-        var handOffs = 0
-        shelf.onHandOff = { handOffs += 1 }
+    @Test func notifiesOnlyWhenTheShelfBecomesEmptyOrNonempty() throws {
+        let shelf = FileShelf()
+        let first = URL(fileURLWithPath: "/tmp/shelf-test/a")
+        let second = URL(fileURLWithPath: "/tmp/shelf-test/b")
+        let invalid = try #require(URL(string: "https://example.test/file"))
+        var changes: [Bool] = []
+        shelf.onEmptinessChange = { changes.append($0) }
 
-        shelf.beginDrag([ids[0]])
-        shelf.endDrag(operation: [])
-        #expect(handOffs == 0)
+        shelf.add([invalid])
+        #expect(changes.isEmpty)
+        shelf.add([first])
+        #expect(changes == [false])
+        shelf.add([first, second])
+        let ids = shelf.items.map(\.id)
+        try #require(ids.count == 2)
+        #expect(changes == [false])
 
-        shelf.beginDrag([ids[0]])
-        shelf.endDrag(operation: .copy)
-        #expect(handOffs == 1)
+        shelf.remove(ids[0])
+        #expect(changes == [false])
+        shelf.remove(ids[1])
+        #expect(changes == [false, true])
+    }
+
+    @Test func pendingDropsKeepTheShelfNonemptyUntilTheyFinish() throws {
+        let shelf = FileShelf()
+        var changes: [Bool] = []
+        shelf.onEmptinessChange = { changes.append($0) }
+
+        shelf.beginDrop()
+        shelf.beginDrop()
+        #expect(changes == [false])
+        shelf.finishDrop([])
+        #expect(changes == [false])
+        shelf.finishDrop([])
+        #expect(changes == [false, true])
+
+        shelf.beginDrop()
+        shelf.finishDrop([URL(fileURLWithPath: "/tmp/shelf-test/a")])
+        #expect(changes == [false, true, false])
+        let id = try #require(shelf.items.first?.id)
+        shelf.remove(id)
+        #expect(changes == [false, true, false, true])
     }
 }
 

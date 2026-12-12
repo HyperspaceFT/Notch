@@ -409,6 +409,9 @@ final class NotchViewModel {
     func setExpanded(_ expanded: Bool) {
         guard expanded != isExpanded else { return }
         if expanded {
+            // A click can reopen the island before the delayed unmount runs.
+            // Honor the previous close even when reusing the mounted views.
+            if isExpandedContentMounted { leaveTabIfDone() }
             detail = nil
         }
         applyExpanded(expanded)
@@ -518,6 +521,9 @@ final class NotchViewModel {
         let replacesDetail = isExpanded && detail != nil
         detail = nil
         if let tabID, visibleTabs.contains(where: { $0.id == tabID }) {
+            // An explicit destination (including a new drag) wins over the
+            // previous close even if it requests the same tab again.
+            if !isExpanded { tabLeftWhenClosed = nil }
             selectedTabID = tabID
         }
         setExpanded(true)
@@ -544,10 +550,14 @@ final class NotchViewModel {
     /// tab that takes drops (the selected tab when none does).
     func expandForDrop() {
         let dropTabID = visibleTabs.first(where: \.opensOnDrag)?.id
-        requestExpand(tabID: dropTabID)
         // The drag chose the tab, not the user: unless its feature keeps it
         // (`setLeavesTabWhenClosed`), the panel leaves it once closed.
-        tabLeftWhenClosed = dropTabID
+        // A second drag can reverse a collapse without the tray ever seeing
+        // a visibility change. Keep its existing decision in that case.
+        let reusesTray = isExpandedContentMounted && detail == nil && selectedTabID == dropTabID
+        let tabToLeave = reusesTray ? tabLeftWhenClosed : dropTabID
+        requestExpand(tabID: dropTabID)
+        tabLeftWhenClosed = tabToLeave
     }
 
     /// With `leaves`, the panel leaves `tabID` once it has closed, so the next
@@ -567,10 +577,9 @@ final class NotchViewModel {
         }
     }
 
-    /// Run once the collapsed panel's content is gone, so the switch is not seen:
-    /// a tab the panel is to leave (`tabLeftWhenClosed`) gives way to the first
-    /// visible tab, e.g. the file tray once files were taken off it, rather than
-    /// the panel reopening on it every time. Left alone when another tab shows.
+    /// Switch once the content is gone, or on an earlier reopening. A finished
+    /// tab (e.g. the empty file tray) gives way to the first visible tab.
+    /// Leave the selection alone when another tab shows.
     private func leaveTabIfDone() {
         defer { tabLeftWhenClosed = nil }
         guard let tabLeftWhenClosed, selectedTab?.id == tabLeftWhenClosed else { return }

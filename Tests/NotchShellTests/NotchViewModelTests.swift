@@ -382,11 +382,12 @@ final class NotchViewModelTests {
         try await Task.sleep(for: .milliseconds(150))
         #expect(model.selectedTabID == "home")
 
-        // An ordinary opening of the files tab is remembered as before.
+        // Files also reports the empty shelf when an ordinary opening shows it.
         model.requestExpand(tabID: "files")
+        model.setLeavesTabWhenClosed(true, tabID: "files")
         model.setExpanded(false)
         try await Task.sleep(for: .milliseconds(150))
-        #expect(model.selectedTabID == "files")
+        #expect(model.selectedTabID == "home")
     }
 
     @Test func aDropPanelKeepsATabTheUserPickedBeforeClosing() async throws {
@@ -398,6 +399,7 @@ final class NotchViewModelTests {
         model.setExpanded(false)
 
         try await Task.sleep(for: .milliseconds(150))
+        model.setExpanded(true)
         #expect(model.selectedTabID == "battery")
     }
 
@@ -418,6 +420,7 @@ final class NotchViewModelTests {
         setDropTabs()
         model.requestExpand(tabID: "files")
 
+        model.setLeavesTabWhenClosed(false, tabID: "files")
         model.setLeavesTabWhenClosed(true, tabID: "files")
         // Still shown while open.
         #expect(model.selectedTabID == "files")
@@ -441,13 +444,57 @@ final class NotchViewModelTests {
         #expect(model.selectedTabID == "battery")
     }
 
-    @Test func reopeningADropPanelBeforeItIsGoneStaysOnTheTray() async throws {
+    @Test(arguments: [false, true])
+    func reopeningEmptyFilesBeforeThePanelIsGoneStartsOnHome(openedForDrop: Bool) async throws {
+        model.expandedContentLinger = .milliseconds(20)
+        setDropTabs()
+
+        if openedForDrop {
+            model.expandForDrop()
+        } else {
+            model.requestExpand(tabID: "files")
+            model.setLeavesTabWhenClosed(true, tabID: "files")
+        }
+        model.setExpanded(false)
+        model.setExpanded(true)
+        #expect(model.selectedTabID == "home")
+
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.selectedTabID == "home")
+    }
+
+    @Test(arguments: [false, true])
+    func aNewDragReopensTheTrayBeforeThePanelIsGone(hasFiles: Bool) async throws {
         model.expandedContentLinger = .milliseconds(20)
         setDropTabs()
 
         model.expandForDrop()
+        if hasFiles {
+            model.setLeavesTabWhenClosed(false, tabID: "files")
+        }
+        model.setExpanded(false)
+        // The views stay mounted, so the shelf may not report visibility again.
+        model.expandForDrop()
+        #expect(model.selectedTabID == "files")
+
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.selectedTabID == "files")
+
+        model.setExpanded(false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(!model.isExpandedContentMounted)
+        #expect(model.selectedTabID == (hasFiles ? "files" : "home"))
+    }
+
+    @Test func reopeningBeforeThePanelIsGoneKeepsFilesWhenTheyRemain() async throws {
+        model.expandedContentLinger = .milliseconds(20)
+        setDropTabs()
+
+        model.expandForDrop()
+        model.setLeavesTabWhenClosed(false, tabID: "files")
         model.setExpanded(false)
         model.setExpanded(true)
+        #expect(model.selectedTabID == "files")
 
         try await Task.sleep(for: .milliseconds(150))
         #expect(model.selectedTabID == "files")

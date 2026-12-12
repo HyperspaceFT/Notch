@@ -33,9 +33,12 @@ final class FileShelf {
         didSet { UserDefaults.standard.set(removesAfterPaste, forKey: Self.removesAfterPasteKey) }
     }
 
-    /// Called when files leave for somewhere else: dragged out and dropped there,
-    /// or pasted. Not for the shelf's own items dropped back on it.
-    @ObservationIgnored var onHandOff: (() -> Void)?
+    /// A drop can still be loading when the panel closes. Keep the tray until
+    /// all providers have replied, including when none yielded a file.
+    @ObservationIgnored private var pendingDrops = 0
+    @ObservationIgnored var onEmptinessChange: ((Bool) -> Void)?
+
+    var isEmpty: Bool { items.isEmpty && pendingDrops == 0 }
 
     @ObservationIgnored private(set) lazy var dragSource = ShelfDragSource(shelf: self)
     /// Providers behind the general pasteboard's lazy file URL, keyed by their token.
@@ -47,23 +50,39 @@ final class FileShelf {
         removesAfterPaste = UserDefaults.standard.bool(forKey: Self.removesAfterPasteKey)
     }
 
+    func beginDrop() {
+        let wasEmpty = isEmpty
+        pendingDrops += 1
+        if wasEmpty { onEmptinessChange?(false) }
+    }
+
+    func finishDrop(_ urls: [URL]) {
+        add(urls)
+        pendingDrops -= 1
+        if isEmpty { onEmptinessChange?(true) }
+    }
+
     /// Appends dropped files in order, skipping non-file URLs and files already on the shelf.
     func add(_ urls: [URL]) {
+        let wasEmpty = isEmpty
         for url in urls {
             guard url.isFileURL, let path = (url as NSURL).filePathURL else { continue }
             let standardized = path.standardizedFileURL
             guard !items.contains(where: { $0.url.standardizedFileURL == standardized }) else { continue }
             items.append(ShelfItem(url: path))
         }
+        if wasEmpty && !isEmpty { onEmptinessChange?(false) }
     }
 
     func remove(_ id: ShelfItem.ID) {
+        let wasEmpty = isEmpty
         items.removeAll { $0.id == id }
         selection.remove(id)
         selectionOutsideRange.remove(id)
         if selectionAnchor == id {
             selectionAnchor = nil
         }
+        if !wasEmpty && isEmpty { onEmptinessChange?(true) }
     }
 
     /// Takes off the items that are `directory` or inside it, leaving the others.
@@ -158,7 +177,6 @@ final class FileShelf {
                 remove(id)
             }
         }
-        onHandOff?()
     }
 
     /// Puts the items' file URLs on the general pasteboard. Each URL is provided
@@ -172,7 +190,6 @@ final class FileShelf {
                 if self.removesAfterPaste {
                     self.remove(id)
                 }
-                self.onHandOff?()
             } onFinished: { [weak self] token in
                 self?.pasteProviders.removeValue(forKey: token)
             }

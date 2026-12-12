@@ -22,20 +22,19 @@ public final class FilesFeature: NotchFeature {
 
     public init() {}
 
-    /// Once files have left the shelf or gone out with AirDrop, the panel leaves
-    /// this tab when it closes; files just dropped on the shelf keep it here, where
-    /// they wait to be taken (also when the drag opened the panel).
+    /// Keep following the shelf after the panel closes: a late paste can remove
+    /// the last file, and a drop can finish loading after the view disappears.
     public func activate(context: any NotchContext) {
         self.context = context
-        shelf.onHandOff = { [weak self] in
-            self?.context?.setLeavesTabWhenClosed(true)
+        shelf.onEmptinessChange = { [weak self] isEmpty in
+            self?.context?.setLeavesTabWhenClosed(isEmpty)
         }
     }
 
     public func deactivate() {
         highlightTask?.cancel()
         highlightTask = nil
-        shelf.onHandOff = nil
+        shelf.onEmptinessChange = nil
         context = nil
     }
 
@@ -74,8 +73,10 @@ public final class FilesFeature: NotchFeature {
             shelf: shelf,
             airDropTarget: airDropTarget,
             shelfTarget: shelfTarget,
-            onShelve: { [weak self] in self?.context?.setLeavesTabWhenClosed(false) },
-            onSend: { [weak self] in self?.context?.setLeavesTabWhenClosed(true) }
+            onShow: { [weak self] in
+                guard let self else { return }
+                context?.setLeavesTabWhenClosed(shelf.isEmpty)
+            }
         ))
     }
 }
@@ -84,16 +85,19 @@ private struct FilesExpandedView: View {
     let shelf: FileShelf
     let airDropTarget: DropTarget
     let shelfTarget: DropTarget
-    /// Files were dropped on the shelf.
-    let onShelve: () -> Void
-    /// Files were dropped on the AirDrop zone.
-    let onSend: () -> Void
+    let onShow: () -> Void
+    @Environment(\.notchContentIsVisible) private var isVisible
 
     var body: some View {
         HStack(spacing: 10) {
-            AirDropZone(target: airDropTarget, onSend: onSend)
+            AirDropZone(target: airDropTarget)
                 .frame(width: 130)
-            ShelfCard(shelf: shelf, target: shelfTarget, onShelve: onShelve)
+            ShelfCard(shelf: shelf, target: shelfTarget)
+        }
+        // Picking a tab clears its previous close request. Reapply the current
+        // shelf state on both manual selection and a drag opening the tray.
+        .onChange(of: isVisible, initial: true) {
+            if isVisible { onShow() }
         }
     }
 }
@@ -101,7 +105,6 @@ private struct FilesExpandedView: View {
 private struct ShelfCard: View {
     @Bindable var shelf: FileShelf
     @Bindable var target: DropTarget
-    let onShelve: () -> Void
 
     var body: some View {
         NotchCard {
@@ -148,11 +151,10 @@ private struct ShelfCard: View {
         .dropZone(isTargeted: target.isTargeted && shelf.draggingItemIDs.isEmpty)
         .onDrop(of: [.fileURL], isTargeted: $target.isTargeted) { providers in
             guard shelf.draggingItemIDs.isEmpty else { return false }
+            shelf.beginDrop()
             Task { @MainActor [shelf] in
                 let urls = await loadFileURLs(from: providers)
-                guard !urls.isEmpty else { return }
-                shelf.add(urls)
-                onShelve()
+                shelf.finishDrop(urls)
             }
             return true
         }
