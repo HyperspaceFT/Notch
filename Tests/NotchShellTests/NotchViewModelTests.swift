@@ -185,6 +185,11 @@ final class NotchViewModelTests {
     @Test func expandedContentDropsOnceShownAndOutlivesTheCollapse() async throws {
         model.expandedContentLinger = .milliseconds(20)
         model.setExpanded(true)
+        #expect(model.state == .expanded)
+        #expect(!model.isExpandedContentMounted)
+        #expect(!model.isExpandedContentDropped)
+
+        model.mountExpandedContent()
         #expect(model.isExpandedContentMounted)
         // Mounted raised, so it has a pose to drop from.
         #expect(!model.isExpandedContentDropped)
@@ -205,6 +210,7 @@ final class NotchViewModelTests {
     @Test func expandingAgainWhileTheContentRisesKeepsTheSameContent() async throws {
         model.expandedContentLinger = .milliseconds(20)
         model.setExpanded(true)
+        model.mountExpandedContent()
         model.expandedContentDidAppear()
         model.setExpanded(false)
 
@@ -215,6 +221,61 @@ final class NotchViewModelTests {
         try await Task.sleep(for: .milliseconds(150))
         #expect(model.isExpandedContentMounted)
         #expect(model.isExpandedContentDropped)
+    }
+
+    @Test func anOpeningInterruptedBeforeMountingCanTryAgain() {
+        model.setExpanded(true)
+        model.setExpanded(false)
+        model.mountExpandedContent()
+        #expect(!model.isExpandedContentMounted)
+
+        model.setExpanded(true)
+        #expect(!model.isExpandedContentMounted)
+        model.mountExpandedContent()
+        model.expandedContentDidAppear()
+        model.mountExpandedContent()
+        #expect(model.isExpandedContentMounted)
+        #expect(model.isExpandedContentDropped)
+    }
+
+    @Test func theRemainingContentDropDelayIsBoundedAndReachesZero() {
+        model.setExpanded(true)
+        let initialDelay = model.remainingDropDelay()
+        #expect(initialDelay >= 0)
+        #expect(initialDelay <= NotchTheme.expandDropDelay)
+
+        model.mountExpandedContent()
+        #expect(model.remainingDropDelay(now: .now.advanced(by: .seconds(1))) == 0)
+    }
+
+    @Test func visitedTabsStayMountedUntilThePanelFullyCloses() async throws {
+        model.expandedContentLinger = .milliseconds(20)
+        setDropTabs()
+        model.setExpanded(true)
+        model.mountExpandedContent()
+
+        #expect(model.shouldMountTab("home", selectedID: "home", wingFeatureID: "battery"))
+        #expect(model.shouldMountTab("battery", selectedID: "home", wingFeatureID: "battery"))
+        #expect(!model.shouldMountTab("files", selectedID: "home", wingFeatureID: "battery"))
+
+        model.selectedTabID = "files"
+        model.tabDidAppear("files")
+        model.selectedTabID = "home"
+        #expect(model.shouldMountTab("files", selectedID: "home", wingFeatureID: nil))
+
+        model.setExpanded(false)
+        model.setExpanded(true)
+        #expect(model.shouldMountTab("files", selectedID: "home", wingFeatureID: nil))
+
+        model.setExpanded(false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(!model.isExpandedContentMounted)
+
+        model.setExpanded(true)
+        #expect(!model.isExpandedContentMounted)
+        model.mountExpandedContent()
+        #expect(model.isExpandedContentMounted)
+        #expect(!model.shouldMountTab("files", selectedID: "home", wingFeatureID: nil))
     }
 
     @Test func higherPriorityWinsThenNewestAmongEqual() {
@@ -346,7 +407,8 @@ final class NotchViewModelTests {
         #expect(model.selectedTabID == "battery")
     }
 
-    @Test func dragOpensTheFirstTabThatTakesDrops() {
+    @Test(arguments: [false, true])
+    func dragOpensTheFirstTabThatTakesDrops(alreadyExpanded: Bool) {
         model.setTabs([
             .init(id: "home", title: { "主页" }, symbol: { "house" }, content: AnyView(EmptyView())),
             .init(id: "files", title: { "文件" }, symbol: { "folder" }, opensOnDrag: true, content: AnyView(EmptyView())),
@@ -354,9 +416,11 @@ final class NotchViewModelTests {
             .init(id: "battery", title: { "电池" }, symbol: { "battery.75percent" }, placement: .trailing, content: AnyView(EmptyView())),
         ])
         model.selectedTabID = "battery"
+        if alreadyExpanded { model.setExpanded(true) }
 
         model.expandForDrop()
         #expect(model.state == .expanded)
+        #expect(model.isExpandedContentMounted)
         #expect(model.selectedTabID == "files")
     }
 
@@ -384,6 +448,7 @@ final class NotchViewModelTests {
 
         // Files also reports the empty shelf when an ordinary opening shows it.
         model.requestExpand(tabID: "files")
+        model.mountExpandedContent()
         model.setLeavesTabWhenClosed(true, tabID: "files")
         model.setExpanded(false)
         try await Task.sleep(for: .milliseconds(150))
@@ -419,6 +484,7 @@ final class NotchViewModelTests {
         model.expandedContentLinger = .milliseconds(20)
         setDropTabs()
         model.requestExpand(tabID: "files")
+        model.mountExpandedContent()
 
         model.setLeavesTabWhenClosed(false, tabID: "files")
         model.setLeavesTabWhenClosed(true, tabID: "files")
@@ -453,6 +519,7 @@ final class NotchViewModelTests {
             model.expandForDrop()
         } else {
             model.requestExpand(tabID: "files")
+            model.mountExpandedContent()
             model.setLeavesTabWhenClosed(true, tabID: "files")
         }
         model.setExpanded(false)
@@ -707,7 +774,9 @@ final class NotchViewModelTests {
         #expect(model.bodySize == CGSize(width: 190 + NotchTheme.activityWingWidth * 2, height: 32))
     }
 
-    @Test func requestingADetailExpandsOnIt() {
+    @Test(arguments: [false, true])
+    func requestingADetailExpandsOnIt(alreadyExpanded: Bool) {
+        if alreadyExpanded { model.setExpanded(true) }
         model.requestExpand(detail: AnyView(EmptyView()), featureID: "notifications")
         #expect(model.state == .expanded)
         #expect(model.isExpandedContentMounted)
@@ -717,6 +786,7 @@ final class NotchViewModelTests {
     @Test func aDetailRisesOutWithTheContentAndGoesWithIt() async throws {
         model.expandedContentLinger = .milliseconds(20)
         model.requestExpand(detail: AnyView(EmptyView()), featureID: "notifications")
+        #expect(model.isExpandedContentMounted)
         model.expandedContentDidAppear()
 
         model.setExpanded(false)
@@ -843,6 +913,32 @@ final class NotchViewModelTests {
 
         model.dismiss(activityID: "track", featureID: "music")
         #expect(model.morphingActivity == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func openingKeepsTheCurrentHeroSourceUntilTheTabsMount(hasVolume: Bool) {
+        let music = NotchActivity(id: "track", featureID: "music", morphsIntoTab: true) {
+            EmptyView()
+        } trailing: {
+            EmptyView()
+        }
+        model.present(music)
+        if hasVolume {
+            model.present(activity("volume", feature: "hud", priority: .high))
+        }
+        let currentID = hasVolume ? "volume" : "track"
+        #expect(model.wingsActivity?.id == currentID)
+
+        model.setExpanded(true)
+        #expect(!model.isExpandedContentMounted)
+        #expect(model.wingsActivity?.id == (hasVolume ? nil : "track"))
+        model.mountExpandedContent()
+        #expect(model.wingsActivity?.id == "track")
+
+        model.setExpanded(false)
+        #expect(model.wingsActivity?.id == currentID)
+        model.requestExpand(detail: AnyView(EmptyView()), featureID: "notifications")
+        #expect(model.wingsActivity == nil)
     }
 
     @Test func withoutHeroesTheTabDrawsItsOwnViews() {

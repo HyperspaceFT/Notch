@@ -21,24 +21,11 @@ struct NotchRootView: View {
             topCornerRadius: model.topCornerRadius,
             bottomCornerRadii: model.bottomCornerRadii
         )
-        let isExpanded = model.state == .expanded
+        let state = model.state
+        let isExpanded = state == .expanded
+        let outlineAnimation = animation(for: state)
         let islandSize = model.islandSize
-        let wingsActivity: NotchActivity? = if isExpanded && model.detail != nil {
-            // A detail covers the tab buttons' band and has no tab for heroes to
-            // fly into, so they leave with their wings. Once it collapses, the
-            // current activity's wings return over the rising detail, as they do
-            // over the rising tabs.
-            nil
-        } else {
-            switch model.state {
-            case .collapsed: nil
-            // A band has an overlay of its own.
-            case .activity: model.currentActivity.flatMap { $0.rim == nil ? $0 : nil }
-            // Kept over the open panel only for the heroes that fly into its tab,
-            // even while another activity is current (it draws nothing there).
-            case .expanded: model.morphingActivity
-            }
-        }
+        let wingsActivity = model.wingsActivity
         let rimActivity = model.rimActivity
         // Shown only while it is the current activity on the closed island; else
         // retracted into its right end.
@@ -48,7 +35,8 @@ struct NotchRootView: View {
         let morph = NotchActivityMorph(
             namespace: activityMorph,
             state: NotchMorphState(
-                isExpanded: isExpanded,
+                // Keep the wing as the source until its tab slot exists.
+                isExpanded: isExpanded && model.isExpandedContentMounted,
                 wingFeatureID: wingsActivity.flatMap { $0.morphsIntoTab ? $0.featureID : nil },
                 shownTabID: model.detail == nil ? model.selectedTab?.id : nil
             )
@@ -75,9 +63,28 @@ struct NotchRootView: View {
                     .transition(.identity)
                     .onAppear {
                         // The first drop sets off after the outline and trails it.
-                        withAnimation(NotchTheme.expandDropAnimation.delay(NotchTheme.expandDropDelay)) {
+                        withAnimation(NotchTheme.expandDropAnimation.delay(model.remainingDropDelay())) {
                             model.expandedContentDidAppear()
                         }
+                    }
+            } else if isExpanded {
+                // Wait for the moving frame to grow past even a hovered band.
+                // The probe disappears as soon as the content is mounted.
+                let closedHeight = model.geometry.notchRect.height + NotchTheme.hoverGrowth.height
+                    + NotchTheme.activityRimThickness
+                Color.clear
+                    .allowsHitTesting(false)
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        proxy.size.height > closedHeight || proxy.size.height >= NotchTheme.expandedSize.height
+                    } action: { started in
+                        if started { mountContent() }
+                    }
+                    .task {
+                        // If layout reports no intermediate size, still have
+                        // the cards ready for their scheduled drop.
+                        try? await Task.sleep(for: .seconds(model.remainingDropDelay()))
+                        guard !Task.isCancelled else { return }
+                        mountContent()
                     }
             }
         }
@@ -88,7 +95,7 @@ struct NotchRootView: View {
                 ActivityRimView(
                     rim: rim,
                     isRetracted: isRimRetracted,
-                    outlineAnimation: animation(for: model.state),
+                    outlineAnimation: outlineAnimation,
                     topCornerRadius: model.topCornerRadius,
                     bottomCornerRadii: model.bottomCornerRadii
                 )
@@ -111,6 +118,7 @@ struct NotchRootView: View {
                 )
                 .environment(\.notchIsHovered, model.isHovered)
                 .environment(\.notchActivityMorph, morph)
+                .allowsHitTesting(!isExpanded || model.isExpandedContentMounted)
                 // A new activity replaces the old one with a blur instead of a cut.
                 .id("\(activity.featureID).\(activity.id)")
                 .transition(.blurReplace)
@@ -145,7 +153,11 @@ struct NotchRootView: View {
         // The panel only passes them on while the island is hovered or expanded.
         .contentShape(shape)
         .gesture(
-            TapGesture().onEnded { model.setExpanded(true) },
+            TapGesture().onEnded {
+                withAnimation(NotchTheme.expandAnimation) {
+                    model.setExpanded(true)
+                }
+            },
             // Expanded: clicks belong to the controls inside.
             including: isExpanded ? .subviews : .all
         )
@@ -171,9 +183,11 @@ struct NotchRootView: View {
         // Off the notch's center while the current activity's wings are unequal,
         // so the notch stays between them; the animations below carry the move.
         .offset(x: model.islandOffset)
-        // Inner animations win when several values change at once, so expanding
-        // the hovered island (which also clears the hover) uses `expandAnimation`.
-        .animation(animation(for: model.state), value: model.state)
+        // State changes take priority over simultaneous hover, activity and
+        // width changes. Later card mounts do not change the outline state.
+        .transaction(value: state) { transaction in
+            transaction.animation = outlineAnimation
+        }
         .animation(NotchTheme.activityAnimation, value: model.currentActivity.map(ActivityLayoutKey.init))
         .animation(model.isHovered ? NotchTheme.hoverAnimation : NotchTheme.collapseAnimation, value: model.isHovered)
         // A tab switch animates the width with its own transaction; this covers
@@ -183,6 +197,13 @@ struct NotchRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // The panel overlaps the notch; without this SwiftUI would push content below it.
         .ignoresSafeArea()
+    }
+
+    private func mountContent() {
+        // Only a hero flying from the wing needs to animate the slot change.
+        withAnimation(model.wingsActivity == nil ? nil : NotchTheme.expandAnimation) {
+            model.mountExpandedContent()
+        }
     }
 
     /// Frame width of the expanded island, ears included, at the selected tab's width.
@@ -648,9 +669,9 @@ private struct ExpandedIslandView: View {
         }
     }
 
-    /// Every tab's view stays in place and only the selected one shows, so on a
-    /// switch each view slides toward its own side of the newly selected tab;
-    /// views tied with `notchTabMorph` grow into one another instead.
+    /// Keep the sliding containers in place, but only load a tab's content on
+    /// first selection or when an activity needs its morph destination. Visited
+    /// views stay mounted so a switch can slide them back or reverse a morph.
     @ViewBuilder
     private var content: some View {
         let tabs = orderedTabs
@@ -662,22 +683,31 @@ private struct ExpandedIslandView: View {
         } else {
             let selectedID = model.selectedTab?.id
             let selectedIndex = tabs.firstIndex { $0.id == selectedID } ?? 0
+            let shownID = tabs[selectedIndex].id
+            let wingFeatureID = activityMorph.state.wingFeatureID
             ZStack {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                     let isSelected = index == selectedIndex
-                    tab.content
-                        .environment(\.notchContentIsVisible, isSelected && model.isExpanded)
-                        .environment(
-                            \.notchTabMorph,
-                            NotchTabMorph(namespace: tabMorph, tabID: tab.id, shownTabID: tabs[selectedIndex].id)
-                        )
-                        .environment(\.notchActivityMorph, activityMorph)
-                        .offset(x: CGFloat((index - selectedIndex).signum()) * NotchTheme.tabSwitchOffset)
-                        .opacity(isSelected ? 1 : 0)
-                        .blur(radius: isSelected ? 0 : 6)
-                        // Hidden tabs must not take clicks or drops meant for the visible one.
-                        .allowsHitTesting(isSelected)
-                        .accessibilityHidden(!isSelected)
+                    ZStack {
+                        if model.shouldMountTab(tab.id, selectedID: shownID, wingFeatureID: wingFeatureID) {
+                            tab.content
+                                .environment(\.notchContentIsVisible, isSelected && model.isExpanded)
+                                .environment(
+                                    \.notchTabMorph,
+                                    NotchTabMorph(namespace: tabMorph, tabID: tab.id, shownTabID: shownID)
+                                )
+                                .environment(\.notchActivityMorph, activityMorph)
+                                .transition(.identity)
+                                .onAppear { model.tabDidAppear(tab.id) }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .offset(x: CGFloat((index - selectedIndex).signum()) * NotchTheme.tabSwitchOffset)
+                    .opacity(isSelected ? 1 : 0)
+                    .blur(radius: isSelected ? 0 : 6)
+                    // Hidden tabs must not take clicks or drops meant for the visible one.
+                    .allowsHitTesting(isSelected)
+                    .accessibilityHidden(!isSelected)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -100,13 +100,18 @@ final class NotchViewModel {
 
     private(set) var geometry: NotchGeometry
     private(set) var isExpanded = false
-    /// The expanded panel's views are in the tree. Set on expanding and cleared
+    /// The expanded panel's views are in the tree. Set once the outline starts
+    /// opening (immediately for drop targets and details) and cleared
     /// `expandedContentLinger` after collapsing, so a collapse undone midway turns
     /// the same views around instead of bringing in new ones over the leaving ones.
     private(set) var isExpandedContentMounted = false
     /// The mounted expanded content has appeared, so it can drop from its raised
     /// pose: a view inserted already in place would have nothing to animate from.
     private(set) var hasExpandedContentAppeared = false
+    /// Keep visited tabs for reverse transitions and editing state until the
+    /// panel unmounts. A fresh expansion need not lay out every hidden tab.
+    private var mountedTabIDs: Set<String> = []
+    @ObservationIgnored private var expansionStarted: ContinuousClock.Instant?
     /// The pointer rests on the collapsed or activity island. Always false while expanded.
     private(set) var isHovered = false
     private(set) var tabs: [Tab] = []
@@ -208,6 +213,20 @@ final class NotchViewModel {
     /// arriving there (a volume change) must not take the heroes away.
     var morphingActivity: NotchActivity? {
         entries.filter(\.activity.morphsIntoTab).max(by: Self.ranksBelow)?.activity
+    }
+
+    /// A band has its own overlay. A detail covers the tab buttons and has no
+    /// slot for heroes, so they leave with their wings. On collapse the current
+    /// activity's wings return over the rising detail or tabs.
+    var wingsActivity: NotchActivity? {
+        guard isExpanded else { return currentActivity.flatMap { $0.rim == nil ? $0 : nil } }
+        guard detail == nil else { return nil }
+        // Until the tab slot exists the wing is still the visible source. Never
+        // reveal a cover that was hidden behind a higher-priority activity.
+        if !isExpandedContentMounted {
+            return currentActivity.flatMap { $0.morphsIntoTab ? $0 : nil }
+        }
+        return morphingActivity
     }
 
     /// The winning activity among those with a band (`NotchActivity.rim`). The
@@ -411,7 +430,7 @@ final class NotchViewModel {
         if expanded {
             // A click can reopen the island before the delayed unmount runs.
             // Honor the previous close even when reusing the mounted views.
-            if isExpandedContentMounted { leaveTabIfDone() }
+            if contentUnmountTask != nil { leaveTabIfDone() }
             detail = nil
         }
         applyExpanded(expanded)
@@ -425,7 +444,7 @@ final class NotchViewModel {
         if expanded {
             contentUnmountTask?.cancel()
             contentUnmountTask = nil
-            isExpandedContentMounted = true
+            if !isExpandedContentMounted { expansionStarted = .now }
         } else {
             scheduleContentUnmount()
             closeTrailingTabGroup()
@@ -434,9 +453,32 @@ final class NotchViewModel {
         reportInteractivity(ifChangedFrom: wasInteractive)
     }
 
+    /// An outline update arriving after a reversal must not insert new views.
+    func mountExpandedContent() {
+        guard isExpanded, !isExpandedContentMounted else { return }
+        isExpandedContentMounted = true
+    }
+
+    /// Count the time spent opening and laying out the cards toward their lead-in.
+    func remainingDropDelay(now: ContinuousClock.Instant = .now) -> TimeInterval {
+        guard let expansionStarted else { return 0 }
+        let elapsed = expansionStarted.duration(to: now) / .seconds(1)
+        return max(0, NotchTheme.expandDropDelay - elapsed)
+    }
+
     /// Called by the mounted expanded content once it is on screen, to start its drop.
     func expandedContentDidAppear() {
+        guard isExpandedContentMounted else { return }
         hasExpandedContentAppeared = true
+    }
+
+    func shouldMountTab(_ id: String, selectedID: String, wingFeatureID: String?) -> Bool {
+        id == selectedID || id == wingFeatureID || mountedTabIDs.contains(id)
+    }
+
+    func tabDidAppear(_ id: String) {
+        guard isExpandedContentMounted else { return }
+        mountedTabIDs.insert(id)
     }
 
     private func scheduleContentUnmount() {
@@ -445,8 +487,11 @@ final class NotchViewModel {
         contentUnmountTask = Task { [weak self] in
             try? await Task.sleep(for: linger)
             guard !Task.isCancelled, let self, !self.isExpanded else { return }
+            self.contentUnmountTask = nil
             self.isExpandedContentMounted = false
             self.hasExpandedContentAppeared = false
+            self.mountedTabIDs.removeAll()
+            self.expansionStarted = nil
             self.detail = nil
             self.leaveTabIfDone()
         }
@@ -544,6 +589,7 @@ final class NotchViewModel {
         } else {
             applyExpanded(true)
         }
+        mountExpandedContent()
     }
 
     /// Expands the island for content dragged onto the notch, on the first visible
@@ -558,6 +604,8 @@ final class NotchViewModel {
         let tabToLeave = reusesTray ? tabLeftWhenClosed : dropTabID
         requestExpand(tabID: dropTabID)
         tabLeftWhenClosed = tabToLeave
+        // A drag may be released before the outline's first layout update.
+        mountExpandedContent()
     }
 
     /// With `leaves`, the panel leaves `tabID` once it has closed, so the next
@@ -572,7 +620,7 @@ final class NotchViewModel {
             return
         }
         tabLeftWhenClosed = tabID
-        if !isExpandedContentMounted {
+        if !isExpanded && !isExpandedContentMounted {
             leaveTabIfDone()
         }
     }
