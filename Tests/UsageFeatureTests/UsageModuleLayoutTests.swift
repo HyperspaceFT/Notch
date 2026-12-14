@@ -92,6 +92,28 @@ struct UsageModuleLayoutTests {
         #expect(UsageModuleLayout.width(columnCounts: [1], columnWidth: 4, logoSize: 12, groupGap: 6) == CGFloat(12))
         #expect(UsageModuleLayout.width(columnCounts: [2, 1], columnWidth: 10, logoSize: 9, groupGap: 6) == CGFloat(23 + 6 + 10))
     }
+
+    @Test func usageBarsFillFromTheBottomAtTheirClampedHeight() {
+        let size = CGSize(width: 12, height: 32)
+        let fills: [(percent: Double, height: CGFloat)] = [
+            (0.09765625, 0.03125), // A 1/1024 fill stays proportional below one point.
+            (26.5625, 8.5),
+            (100, 32),
+            (150, 32),
+        ]
+        for (percent, height) in fills {
+            let fill = VerticalUsageBar.fillRect(percent: percent, in: size)
+            let expected = CGRect(x: 0, y: size.height - height, width: size.width, height: height)
+            #expect(fill == expected, "\(percent)%")
+        }
+    }
+
+    @Test func usageBarsHaveNoFillWithoutUsageOrAvailableHeight() {
+        let size = CGSize(width: 12, height: 32)
+        #expect(VerticalUsageBar.fillRect(percent: 0, in: size).isEmpty)
+        #expect(VerticalUsageBar.fillRect(percent: -10, in: size).isEmpty)
+        #expect(VerticalUsageBar.fillRect(percent: 50, in: CGSize(width: 12, height: 0)).isEmpty)
+    }
 }
 
 @MainActor

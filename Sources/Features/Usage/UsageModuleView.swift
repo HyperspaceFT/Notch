@@ -98,7 +98,6 @@ struct UsageModuleView: View {
     let hover: UsageModuleHover
     let size: CGSize
     let openTab: @MainActor () -> Void
-    @Environment(\.notchContentIsVisible) private var isVisible
 
     /// The narrowest the module gets, so the bubble's words do not break mid-word.
     nonisolated static let minimumWidth: CGFloat = 68
@@ -132,25 +131,32 @@ struct UsageModuleView: View {
 
     var body: some View {
         Button(action: openTab) {
-            // Redrawn every minute, so the reset times count down.
-            TimelineView(NotchTimelineSchedule(.everyMinute, paused: !isVisible)) { context in
-                let level = model.worstLevel
-                NotchCard(tint: level == .normal ? nil : level.color) {
-                    content
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            UsageModuleCard(model: model, hover: hover, width: size.width)
                 .overlay(alignment: .top) {
-                    bubble(now: context.date)
+                    UsageHoverBubble(model: model, hover: hover)
                         .padding(4)
                         .allowsHitTesting(false)
-                        .animation(.smooth(duration: 0.15), value: hover.target)
                 }
-            }
         }
         .buttonStyle(.plain)
         .contentShape(.rect)
         .frame(width: size.width, height: size.height)
         .modifier(UsageRefreshLoop(model: model))
+    }
+}
+
+/// Keep column layout independent of tab visibility and the bubble's clock.
+private struct UsageModuleCard: View {
+    let model: UsageModel
+    let hover: UsageModuleHover
+    let width: CGFloat
+
+    var body: some View {
+        let level = model.worstLevel
+        NotchCard(tint: level == .normal ? nil : level.color) {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     @ViewBuilder
@@ -170,7 +176,7 @@ struct UsageModuleView: View {
             }
         } else {
             let layout = UsageModuleLayout.make(
-                contentWidth: size.width - Self.cardPadding * 2,
+                contentWidth: width - UsageModuleView.cardPadding * 2,
                 columnCounts: providers.map { max(model.status(of: $0).report?.windows.count ?? 1, 1) }
             )
             HStack(alignment: .top, spacing: 0) {
@@ -185,49 +191,70 @@ struct UsageModuleView: View {
             }
         }
     }
+}
 
-    // MARK: Hover bubble
+private struct UsageHoverBubble: View {
+    let model: UsageModel
+    let hover: UsageModuleHover
+    @Environment(\.notchContentIsVisible) private var isVisible
 
-    /// The limit's name and when it resets, or the provider and its state:
-    /// never truncated, wrapping onto more lines as the card's width needs.
-    @ViewBuilder
-    private func bubble(now: Date) -> some View {
-        if let target = hover.target, model.displayedProviders.contains(target.provider) {
-            let status = model.status(of: target.provider)
-            let (title, detail) = bubbleLines(target, status: status, now: now)
-            VStack(spacing: 2) {
-                Text(title)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(NotchTheme.primaryText)
-                if let detail {
-                    Text(detail)
-                        .font(.system(size: 10))
-                        .foregroundStyle(NotchTheme.secondaryText)
-                        .monospacedDigit()
+    var body: some View {
+        ZStack {
+            if isVisible, let target = hover.target, model.displayedProviders.contains(target.provider) {
+                let status = model.status(of: target.provider)
+                if let index = target.window, let window = status.report?.windows[safe: index] {
+                    let title = UsageFormat.limitName(window.duration)
+                    if let reset = window.resetsAt {
+                        // Only a visible reset countdown needs minute ticks.
+                        TimelineView(.everyMinute) { context in
+                            bubble(title, detail: UsageFormat.resetText(reset, now: context.date))
+                        }
+                    } else {
+                        bubble(title, detail: nil)
+                    }
+                } else {
+                    let state = switch status.state {
+                    case .loading, .ok: localized(en: "Loading…", zh: "正在读取…")
+                    default: UsageFormat.stateTitle(status.state) ?? ""
+                    }
+                    bubble(target.provider.displayName, detail: state)
                 }
             }
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(6)
-            .frame(maxWidth: .infinity)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-                shape.fill(.black.opacity(0.85))
-                    .overlay { shape.strokeBorder(.white.opacity(0.15), lineWidth: 1) }
-            }
-            .transition(.opacity)
+        }
+        .animation(.smooth(duration: 0.15), value: hover.target)
+        // A tab switch or collapse can take the pointer away without a hover exit.
+        .onChange(of: isVisible) {
+            if !isVisible, hover.target != nil { hover.target = nil }
+        }
+        .onDisappear {
+            if hover.target != nil { hover.target = nil }
         }
     }
 
-    private func bubbleLines(_ target: UsageHoverTarget, status: UsageStatus, now: Date) -> (String, String?) {
-        if let index = target.window, let window = status.report?.windows[safe: index] {
-            return (UsageFormat.limitName(window.duration), window.resetsAt.map { UsageFormat.resetText($0, now: now) })
+    /// The limit's name and when it resets, or the provider and its state:
+    /// never truncated, wrapping onto more lines as the card's width needs.
+    private func bubble(_ title: String, detail: String?) -> some View {
+        VStack(spacing: 2) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(NotchTheme.primaryText)
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(NotchTheme.secondaryText)
+                    .monospacedDigit()
+            }
         }
-        let state = switch status.state {
-        case .loading, .ok: localized(en: "Loading…", zh: "正在读取…")
-        default: UsageFormat.stateTitle(status.state) ?? ""
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(6)
+        .frame(maxWidth: .infinity)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            shape.fill(.black.opacity(0.85))
+                .overlay { shape.strokeBorder(.white.opacity(0.15), lineWidth: 1) }
         }
-        return (target.provider.displayName, state)
+        .transition(.opacity)
     }
 }
 
@@ -329,23 +356,27 @@ private struct WindowColumn: View {
 
 /// A vertical capsule filled from the bottom to `percent` (at most 100): the
 /// provider's color, or yellow and red from 70% and 90%.
-private struct VerticalUsageBar: View {
+struct VerticalUsageBar: View {
     let percent: Double
     let provider: UsageProvider
 
+    nonisolated static func fillRect(percent: Double, in size: CGSize) -> CGRect {
+        let height = size.height * min(max(percent / 100, 0), 1)
+        return CGRect(x: 0, y: size.height - height, width: size.width, height: height)
+    }
+
     var body: some View {
-        let fraction = min(max(percent / 100, 0), 1)
-        Capsule()
-            .fill(.white.opacity(0.14))
-            .overlay(alignment: .bottom) {
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(fill)
-                        .frame(height: proxy.size.height * fraction)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
-            }
-            .clipShape(.capsule)
+        let style = fill
+        Canvas { context, size in
+            let capsule = Capsule()
+            let track = capsule.path(in: CGRect(origin: .zero, size: size))
+            context.fill(track, with: .color(.white.opacity(0.14)))
+            let level = Self.fillRect(percent: percent, in: size)
+            guard !level.isEmpty else { return }
+            // A very short fill is wider than it is tall and needs the track's rounded ends.
+            if level.height < size.width { context.clip(to: track) }
+            context.fill(capsule.path(in: level), with: .style(style))
+        }
     }
 
     private var fill: AnyShapeStyle {
