@@ -24,7 +24,7 @@ final class NotificationBannerWatcher {
     nonisolated static let messagingTimeout: Float = 0.25
     /// A second scan after a burst of events, for banners still being built
     /// when the first one ran.
-    static let settleDelay: Duration = .milliseconds(150)
+    static let settleDelay: Duration = .seconds(PendingBannerMoves.settleDelay)
     /// A NotificationCenter that just launched may not answer Accessibility yet.
     static let attachRetryInterval: Duration = .seconds(1)
     static let attachAttempts = 10
@@ -52,7 +52,11 @@ final class NotificationBannerWatcher {
     /// affects banners that arrive afterwards.
     var hidesBanners = false {
         didSet {
-            if !hidesBanners, oldValue {
+            guard hidesBanners != oldValue else { return }
+            hidingGeneration += 1
+            retries = PendingBannerMoves()
+            deferredParking = PendingBannerMoves(delay: 0)
+            if !hidesBanners {
                 restoreAllWindows()
                 scheduleParkingTimer()
             }
@@ -83,6 +87,11 @@ final class NotificationBannerWatcher {
     private var liveTokens: [String: Int] = [:]
     /// Windows of the last scan that show an alert, which are never parked.
     private var blockedWindows: Set<Int> = []
+    private var hidingGeneration = 0
+    private var retries = PendingBannerMoves()
+    private var deferredParking = PendingBannerMoves(delay: 0)
+    private var ignoredLayoutKeys: Set<Int> = []
+    private var scanSchedule = BannerScanSchedule()
     private var scanTask: Task<Void, Never>?
     private var settleTask: Task<Void, Never>?
     private var attachTask: Task<Void, Never>?
@@ -187,7 +196,7 @@ final class NotificationBannerWatcher {
         self.observer = observer
         runLoopSource = source
         recoverStrandedWindows()
-        scan()
+        requestScan()
     }
 
     private func retryAttach(to processID: pid_t, attemptsLeft: Int) {
@@ -213,6 +222,10 @@ final class NotificationBannerWatcher {
         pendingAttachProcessID = nil
         scanTask?.cancel()
         scanTask = nil
+        scanSchedule = BannerScanSchedule()
+        ignoredLayoutKeys = []
+        retries = PendingBannerMoves()
+        deferredParking = PendingBannerMoves(delay: 0)
         settleTask?.cancel()
         settleTask = nil
         parkingTimer?.cancel()
@@ -261,62 +274,75 @@ final class NotificationBannerWatcher {
 
     private func received(_ notification: String, from element: AXUIElement) {
         guard application != nil else { return }
-        // A destroyed element cannot be read; a created window is not a panel yet.
-        if notification != "AXWindowCreated", notification != "AXUIElementDestroyed",
-           BannerScan.isPanelOrWidget(AXNode(element)) {
+        // Never read AX attributes in the run-loop callback. Only skip layout
+        // churn on known panels/widgets; structural changes always rescan.
+        if notification == "AXLayoutChanged", ignoredLayoutKeys.contains(Int(bitPattern: CFHash(element))) {
             return
         }
-        scheduleScan()
+        requestScan()
+        scheduleSettle()
     }
 
-    /// Scans on the next turn of the main queue, once for any number of events
-    /// until then, and again `settleDelay` later.
-    private func scheduleScan() {
-        if scanTask == nil {
-            scanTask = Task { [weak self] in
-                guard !Task.isCancelled, let self else { return }
-                scanTask = nil
-                scan()
-            }
-        }
-        if settleTask == nil {
-            settleTask = Task { [weak self] in
-                try? await Task.sleep(for: Self.settleDelay)
-                guard !Task.isCancelled, let self else { return }
-                settleTask = nil
-                scan()
-            }
+    private func scheduleSettle() {
+        guard settleTask == nil else { return }
+        settleTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.settleDelay)
+            guard !Task.isCancelled, let self else { return }
+            settleTask = nil
+            requestScan(invalidating: false)
         }
     }
 
     // MARK: Scanning
 
-    private func scan() {
-        guard let application, let windows = AXNode(application).windows else { return }
-        var captures: [BannerCapture] = []
-        var watchedWindows: [AXNode] = []
-        var windowsByKey: [Int: AXUIElement] = [:]
-        for window in windows {
-            let result = BannerScan.scan(window: window)
-            if !result.isPanelOrWidget {
-                watchedWindows.append(window)
-            }
-            if case .banners(let banners) = result {
-                captures += banners
-                windowsByKey[window.nodeKey] = window.element
-            }
-        }
-        observeWindows(watchedWindows)
+    private func requestScan(invalidating: Bool = true) {
+        guard let processID, scanSchedule.request(invalidating: invalidating) else { return }
+        enqueueScan(for: processID)
+    }
 
-        var identities: Set<String> = []
-        captures = captures.filter { identities.insert($0.identity).inserted }
+    private func enqueueScan(for pid: pid_t) {
+        scanTask = Task { [weak self] in
+            guard !Task.isCancelled, let generation = self?.hidingGeneration else { return }
+            self?.scanSchedule.begin()
+            let snapshot = await BannerReader.shared.read(processID: pid)
+            // Detach cancels even if we have already reattached to the same PID.
+            guard !Task.isCancelled, let self, processID == pid else { return }
+            scanTask = nil
+            let again = scanSchedule.finish()
+            if again { enqueueScan(for: pid) }
+            if let snapshot {
+                apply(snapshot, canHide: hidesBanners && generation == hidingGeneration)
+            } else {
+                // A failed AXWindows read cannot confirm or dismiss a banner.
+                let now = Date()
+                deferredParking.discardExpired(at: now)
+                retries.discardExpired(at: now)
+            }
+            if !again, !deferredParking.isEmpty || !retries.isEmpty { scheduleSettle() }
+        }
+    }
+
+    private func apply(_ snapshot: BannerSnapshot, canHide: Bool) {
+        ignoredLayoutKeys = snapshot.ignoredLayoutKeys
+        let captures = snapshot.captures
         let newCaptures = seen.update(captures)
         liveTokens = Dictionary(captures.map { ($0.token, $0.windowKey) }, uniquingKeysWith: { first, _ in first })
-        blockedWindows = Set(captures.filter { !$0.isParkable }.map(\.windowKey))
-        if hidesBanners {
-            park(newCaptures, windows: windowsByKey)
+        blockedWindows = snapshot.blockedWindows
+        if canHide {
+            let now = Date()
+            // A newer event could have added an alert to the same window.
+            // Deliver the mirror now, but confirm the window before moving it.
+            let canMove = !scanSchedule.invalidated
+            for capture in newCaptures where !blockedWindows.contains(capture.windowKey) {
+                deferredParking.record(capture, at: now)
+            }
+            let first = deferredParking.take(current: captures, blocked: blockedWindows, at: now, allowMove: canMove)
+            let retry = retries.take(current: captures, blocked: blockedWindows, at: now, allowMove: canMove)
+            park(first, windows: snapshot.windows, retryOnFailure: true)
+            park(retry, windows: snapshot.windows, retryOnFailure: false)
         }
         updateParking()
+        observeWindows(snapshot.windows)
 
         let reported = newCaptures.filter(\.hasContent)
         if !reported.isEmpty {
@@ -326,9 +352,8 @@ final class NotificationBannerWatcher {
 
     /// Registers the notifications on windows that appeared and removes them from
     /// windows that went away (or turned into a panel).
-    private func observeWindows(_ windows: [AXNode]) {
+    private func observeWindows(_ current: [Int: AXUIElement]) {
         guard let observer else { return }
-        let current = Dictionary(windows.map { ($0.nodeKey, $0.element) }, uniquingKeysWith: { first, _ in first })
         for (key, element) in observedWindows where current[key] == nil {
             for name in Self.windowNotifications {
                 AXObserverRemoveNotification(observer, element, name as CFString)
@@ -346,22 +371,22 @@ final class NotificationBannerWatcher {
     // MARK: Parking
 
     /// Parks the windows of new banners, except those that also show an alert.
-    private func park(_ captures: [BannerCapture], windows: [Int: AXUIElement]) {
+    private func park(_ captures: [BannerCapture], windows: [Int: AXUIElement], retryOnFailure: Bool) {
         let now = Date()
         for capture in captures where capture.isParkable && parking.canPark(capture.token) {
             let key = capture.windowKey
             if parking.join(capture.token, window: key, at: now, blocked: blockedWindows) { continue }
-            // A window that cannot be read or moved stays where it is, as does one
-            // still waiting to be moved back or already off screen (its position is
-            // no home); its banner is still mirrored.
-            guard
-                !blockedWindows.contains(key),
-                pendingRestores[key] == nil,
-                let window = windows[key],
-                let position = Self.position(of: window),
-                BannerParking.isHome(position),
-                Self.move(window, to: BannerParking.parkingPosition)
-            else { continue }
+            // Never save a parked position as home or interfere with a restore.
+            guard !blockedWindows.contains(key), pendingRestores[key] == nil, let window = windows[key] else { continue }
+            guard let position = Self.position(of: window) else {
+                if retryOnFailure { retries.record(capture, at: now) }
+                continue
+            }
+            guard BannerParking.isHome(position) else { continue }
+            guard Self.move(window, to: BannerParking.parkingPosition) else {
+                if retryOnFailure { retries.record(capture, at: now) }
+                continue
+            }
             parking.park(capture.token, window: key, savedPosition: position, at: now, blocked: blockedWindows)
             parkedWindows[key] = window
         }
@@ -482,6 +507,45 @@ final class NotificationBannerWatcher {
     }
 }
 
+/// A read transfers its window handles once to the main actor. The reader
+/// keeps neither handles nor lazy AX nodes between scans.
+private struct BannerSnapshot {
+    var windows: [Int: AXUIElement] = [:]
+    var ignoredLayoutKeys: Set<Int> = []
+    var captures: [BannerCapture] = []
+    var blockedWindows: Set<Int> = []
+}
+
+/// AX requests are synchronous and can each wait for the messaging timeout.
+/// Keep them off both the main thread and the cooperative executor.
+private actor BannerReader {
+    static let shared = BannerReader()
+    private let queue = DispatchSerialQueue(label: "Notch.BannerReader", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    func read(processID: pid_t) -> sending BannerSnapshot? {
+        guard !Task.isCancelled, let windows = AXNode(AXUIElementCreateApplication(processID)).windows else { return nil }
+        var snapshot = BannerSnapshot()
+        var identities: Set<String> = []
+        for window in windows {
+            guard !Task.isCancelled else { return nil }
+            let result = BannerScan.scan(window: window)
+            if result.isPanelOrWidget {
+                if BannerScan.isPanelOrWidget(window) { snapshot.ignoredLayoutKeys.insert(window.nodeKey) }
+                continue
+            }
+            snapshot.windows[window.nodeKey] = window.element
+            if case .banners(let banners) = result {
+                for banner in banners {
+                    if !banner.isParkable { snapshot.blockedWindows.insert(window.nodeKey) }
+                    if identities.insert(banner.identity).inserted { snapshot.captures.append(banner) }
+                }
+            }
+        }
+        return snapshot
+    }
+}
+
 /// An element of NotificationCenter's tree for `BannerScan`. The attributes every
 /// node is asked for come in one request, on first use; the rest only when asked.
 final class AXNode: BannerNode {
@@ -513,10 +577,12 @@ final class AXNode: BannerNode {
         }
     }
 
-    var children: [AXNode] {
+    // Window classification and text extraction walk the same descendants.
+    // Reuse their batched attributes only for the lifetime of this scan.
+    private(set) lazy var children: [AXNode] = {
         let elements = Self.elements(commonValue("AXChildren")) + Self.elements(commonValue("AXOrderedChildren"))
         return elements.map(AXNode.init)
-    }
+    }()
 
     /// "AXWindows" of an application element; `nil` when it cannot be read.
     var windows: [AXNode]? {

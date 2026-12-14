@@ -1,5 +1,40 @@
 import Foundation
 
+/// Coalesce events until the read starts. An event during the read may refer
+/// to a window it has already passed, so keep one more turn for the whole burst.
+struct BannerScanSchedule {
+    private enum Phase { case idle, queued, reading, needsAnotherRead }
+    private var phase = Phase.idle
+
+    /// A timer asks for a fresh read but says nothing changed during this one.
+    private(set) var invalidated = false
+
+    mutating func request(invalidating: Bool = true) -> Bool {
+        switch phase {
+        case .idle:
+            phase = .queued
+            return true
+        case .reading, .needsAnotherRead:
+            invalidated = invalidated || invalidating
+            phase = .needsAnotherRead
+        case .queued:
+            break
+        }
+        return false
+    }
+
+    mutating func begin() {
+        invalidated = false
+        phase = .reading
+    }
+
+    mutating func finish() -> Bool {
+        let again = phase == .needsAnotherRead
+        phase = again ? .queued : .idle
+        return again
+    }
+}
+
 /// One element of NotificationCenter's accessibility tree, as the banner scan
 /// reads it. The real tree is `AXNode`; tests build fake ones. Attributes are
 /// read only when the scan needs them, so an implementation may fetch them lazily.
@@ -34,6 +69,7 @@ struct BannerCapture: Equatable, Sendable {
     var title: String?
     var subtitle: String?
     var body: String?
+    var containsNestedAlert = false
 
     /// Whether there is anything to show for it.
     var hasContent: Bool {
@@ -66,7 +102,7 @@ struct BannerCapture: Equatable, Sendable {
     /// Alerts wait for a click (Calendar's Snooze, for one); moved off screen,
     /// one would be stranded there.
     var isParkable: Bool {
-        !subrole.contains("Alert")
+        !containsNestedAlert && !subrole.contains("Alert")
     }
 }
 
@@ -78,7 +114,7 @@ enum WindowScan: Equatable {
     /// A desktop widget.
     case desktopWidget
     /// More elements than `BannerScan.windowNodeLimit`; skipped rather than
-    /// read in full on the main thread.
+    /// delaying the other windows to read it in full.
     case tooLarge
     case banners([BannerCapture])
 
@@ -132,6 +168,7 @@ enum BannerScan {
         var stack: [(node: Node, isInBanner: Bool, isInListItems: Bool)] = [(window, false, false)]
         var visited: Set<Int> = []
         var banners: [Node] = []
+        var nestedAlert = false
         while let entry = stack.popLast() {
             guard visited.insert(entry.node.nodeKey).inserted else { continue }
             guard visited.count <= windowNodeLimit else { return .tooLarge }
@@ -148,9 +185,13 @@ enum BannerScan {
                node.stackingIdentifier?.hasPrefix(stackPrefix) == true {
                 return .panel
             }
-            let isBanner = !entry.isInBanner && subrole.map(bannerSubroles.contains) == true
-            if isBanner {
+            let isBanner = subrole.map(bannerSubroles.contains) == true
+            if isBanner, !entry.isInBanner {
                 banners.append(node)
+            } else if isBanner, subrole?.contains("Alert") == true {
+                // Nested banners share the outer capture, but an alert still
+                // blocks moving the whole window.
+                nestedAlert = true
             }
             let isInBanner = entry.isInBanner || isBanner
             let isInListItems = entry.isInListItems || identifier == listItemsIdentifier
@@ -159,7 +200,11 @@ enum BannerScan {
                 stack.append((child, isInBanner, isInListItems))
             }
         }
-        return .banners(banners.map { capture($0, windowKey: window.nodeKey) })
+        return .banners(banners.map { node in
+            var banner = capture(node, windowKey: window.nodeKey)
+            banner.containsNestedAlert = nestedAlert
+            return banner
+        })
     }
 
     /// The banner's identifier unless it is empty or shared, else its stacking

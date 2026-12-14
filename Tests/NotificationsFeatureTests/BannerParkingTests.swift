@@ -234,3 +234,90 @@ struct BannerParkingTests {
         #expect(restored == [:])
     }
 }
+
+struct PendingBannerMovesTests {
+    private let start = Date(timeIntervalSinceReferenceDate: 1_000)
+    private let banner = BannerCapture(
+        token: "banner-1",
+        windowKey: 1,
+        elementKey: 10,
+        subrole: "AXNotificationCenterBanner",
+        appName: "Messages",
+        title: "Anna",
+        subtitle: nil,
+        body: "See you at 8"
+    )
+
+    @Test func aVisibleBannerCanRetryOnceAfterSettling() {
+        var retries = PendingBannerMoves()
+        retries.record(banner, at: start)
+
+        #expect(retries.take(current: [banner], blocked: [], at: start.addingTimeInterval(0.05)).isEmpty)
+        #expect(!retries.isEmpty)
+        #expect(retries.take(current: [banner], blocked: [], at: start.addingTimeInterval(0.2)) == [banner])
+        #expect(retries.isEmpty)
+        #expect(retries.take(current: [banner], blocked: [], at: start.addingTimeInterval(0.4)).isEmpty)
+    }
+
+    @Test(arguments: [0.05, 0.2])
+    func aScanDropsRetriesForMissingOrUnsafeBanners(age: TimeInterval) {
+        var moved = banner
+        moved.windowKey = 2
+        var changed = banner
+        changed.body = "See you at 9"
+        var alert = banner
+        alert.subrole = "AXNotificationCenterAlert"
+        let scans: [(reason: String, current: [BannerCapture], blocked: Set<Int>)] = [
+            ("vanished", [], []),
+            ("changed window", [moved], []),
+            ("changed text", [changed], []),
+            ("blocked window", [banner], [banner.windowKey]),
+            ("became an alert", [alert], []),
+        ]
+
+        for (reason, current, blocked) in scans {
+            var retries = PendingBannerMoves()
+            retries.record(banner, at: start)
+            let eligible = retries.take(current: current, blocked: blocked, at: start.addingTimeInterval(age))
+            #expect(eligible.isEmpty, "\(reason)")
+            #expect(retries.isEmpty, "\(reason)")
+            #expect(retries.take(current: [banner], blocked: [], at: start.addingTimeInterval(0.4)).isEmpty, "\(reason)")
+        }
+    }
+
+    @Test func aRebuiltBannerRetriesWithItsCurrentElement() {
+        var retries = PendingBannerMoves()
+        retries.record(banner, at: start)
+        var rebuilt = banner
+        rebuilt.elementKey = 20
+
+        #expect(retries.take(current: [rebuilt], blocked: [], at: start.addingTimeInterval(0.2)) == [rebuilt])
+        #expect(retries.isEmpty)
+    }
+
+    @Test func aDeferredFirstMoveWaitsForACleanScan() {
+        var pending = PendingBannerMoves(delay: 0)
+        pending.record(banner, at: start)
+
+        let now = start.addingTimeInterval(0.05)
+        #expect(pending.take(current: [banner], blocked: [], at: now, allowMove: false).isEmpty)
+        #expect(!pending.isEmpty)
+        #expect(pending.take(current: [banner], blocked: [], at: now) == [banner])
+        #expect(pending.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func pendingMovesExpireWithOrWithoutAScan(isFirstMove: Bool) {
+        var pending = isFirstMove ? PendingBannerMoves(delay: 0) : PendingBannerMoves()
+        pending.record(banner, at: start)
+        pending.discardExpired(at: start.addingTimeInterval(0.99))
+        #expect(!pending.isEmpty)
+
+        let expired = start.addingTimeInterval(1.01)
+        var pendingWithScan = pending
+        pending.discardExpired(at: expired)
+        #expect(pending.isEmpty)
+        #expect(pendingWithScan.take(current: [banner], blocked: [], at: expired).isEmpty)
+        #expect(pendingWithScan.isEmpty)
+    }
+}

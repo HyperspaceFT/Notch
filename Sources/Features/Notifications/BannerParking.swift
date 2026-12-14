@@ -138,3 +138,55 @@ struct BannerParking {
         return restored
     }
 }
+
+extension BannerCapture {
+    /// As for mirror deduplication, a system token survives an element rebuild.
+    /// Moving a window additionally requires the same window and no alert.
+    func matchesForParking(_ previous: BannerCapture) -> Bool {
+        isParkable && windowKey == previous.windowKey && token == previous.token
+            && (elementKey == previous.elementKey || (hasOwnToken && previous.hasOwnToken))
+            && hasSameContent(as: previous)
+    }
+}
+
+/// The mirror already consumed these banners. Wait for a clean scan before
+/// moving them, either immediately or after a failed move has had time to settle.
+struct PendingBannerMoves {
+    static let settleDelay: TimeInterval = 0.15
+    private let delay: TimeInterval
+    private var pending: [(capture: BannerCapture, date: Date)] = []
+    var isEmpty: Bool { pending.isEmpty }
+
+    init(delay: TimeInterval = Self.settleDelay) {
+        self.delay = delay
+    }
+
+    /// Do not hide a lingering banner long after an unresponsive scan.
+    mutating func discardExpired(at now: Date) {
+        pending.removeAll { now >= $0.date.addingTimeInterval(1) }
+    }
+
+    mutating func record(_ capture: BannerCapture, at now: Date) {
+        guard capture.isParkable else { return }
+        pending.append((capture, now))
+    }
+
+    mutating func take(
+        current: [BannerCapture],
+        blocked: Set<Int>,
+        at now: Date,
+        allowMove: Bool = true
+    ) -> [BannerCapture] {
+        discardExpired(at: now)
+        var ready: [BannerCapture] = []
+        pending.removeAll { attempt in
+            guard !blocked.contains(attempt.capture.windowKey),
+                  let banner = current.first(where: { $0.matchesForParking(attempt.capture) })
+            else { return true }
+            guard allowMove, now >= attempt.date.addingTimeInterval(delay) else { return false }
+            ready.append(banner)
+            return true
+        }
+        return ready
+    }
+}

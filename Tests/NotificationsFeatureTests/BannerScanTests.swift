@@ -112,6 +112,15 @@ struct BannerScanTests {
         #expect(found.first?.title == "Inner")
     }
 
+    @Test func aNestedAlertMakesItsOuterBannerWindowUnparkable() throws {
+        let alert = FakeNode(subrole: "AXNotificationCenterAlert", identifier: "alert")
+        let outer = FakeNode(subrole: "AXNotificationCenterBannerWindow", identifier: "outer", children: [alert])
+        let found = try #require(banners(in: .window(outer)))
+        #expect(found.map(\.token) == ["outer"])
+        let capture = try #require(found.first)
+        #expect(!capture.isParkable)
+    }
+
     @Test func everyBannerSubroleCounts() throws {
         let subroles = [
             "AXNotificationCenterBanner",
@@ -339,5 +348,67 @@ struct BannerScanTests {
         // One vanished twin covers one rebuild; the other is a second banner.
         let rebuiltA = capture("stack-script", element: 3)
         #expect(seen.update([rebuiltA, two]) == [two])
+    }
+}
+
+struct BannerScanScheduleTests {
+    @Test func requestsBeforeAReadStartsShareOneScan() {
+        var schedule = BannerScanSchedule()
+        #expect(schedule.request() == true)
+        #expect(schedule.request() == false)
+        #expect(schedule.request() == false)
+
+        schedule.begin()
+        #expect(schedule.finish() == false)
+        #expect(schedule.request() == true)
+    }
+
+    @Test func requestsDuringAReadQueueJustOneFollowUp() {
+        var schedule = BannerScanSchedule()
+        #expect(schedule.request() == true)
+        schedule.begin()
+
+        #expect(schedule.request() == false)
+        #expect(schedule.request() == false)
+        #expect(schedule.finish() == true)
+        #expect(schedule.request() == false)
+
+        schedule.begin()
+        #expect(schedule.finish() == false)
+        #expect(schedule.request() == true)
+    }
+
+    @Test(arguments: [false, true])
+    func aTimerQueuesAFollowUpWithoutInvalidatingTheRead(hasAXEvent: Bool) {
+        var schedule = BannerScanSchedule()
+        #expect(schedule.request() == true)
+        schedule.begin()
+        #expect(!schedule.invalidated)
+
+        #expect(schedule.request(invalidating: false) == false)
+        #expect(!schedule.invalidated)
+        if hasAXEvent {
+            #expect(schedule.request() == false)
+            #expect(schedule.invalidated)
+            #expect(schedule.request(invalidating: false) == false)
+            #expect(schedule.invalidated)
+        }
+        #expect(schedule.finish() == true)
+
+        schedule.begin()
+        #expect(!schedule.invalidated)
+        #expect(schedule.finish() == false)
+    }
+
+    @Test func aFreshScheduleDiscardsAnInFlightReadAndItsFollowUp() {
+        var schedule = BannerScanSchedule()
+        #expect(schedule.request() == true)
+        schedule.begin()
+        #expect(schedule.request() == false)
+
+        schedule = BannerScanSchedule()
+        #expect(schedule.request() == true)
+        schedule.begin()
+        #expect(schedule.finish() == false)
     }
 }
