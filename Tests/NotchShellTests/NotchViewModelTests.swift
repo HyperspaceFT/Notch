@@ -702,25 +702,37 @@ final class NotchViewModelTests {
         }
     }
 
-    @Test func expandedWidthFollowsTheSelectedTab() {
+    @Test func expandedWidthFollowsTheSelectedTab() throws {
         let home = Width(640)
         model.setTabs([
             .init(id: "home", title: { "主页" }, symbol: { "house" }, expandedWidth: { home.value }, content: AnyView(EmptyView())),
             .init(id: "files", title: { "文件" }, symbol: { "folder" }, content: AnyView(EmptyView())),
         ])
+        let homeTab = try #require(model.tabs.first { $0.id == "home" })
+        let filesTab = try #require(model.tabs.first { $0.id == "files" })
         model.setExpanded(true)
         #expect(model.bodySize == CGSize(width: 640, height: 190))
+        #expect(homeTab.contentWidth == 612)
+        #expect(filesTab.contentWidth == 492)
 
         home.value = 880
         #expect(model.bodySize.width == 880)
+        #expect(homeTab.contentWidth == 852)
 
         // A tab that asks for nothing gets the standard width.
         model.selectedTabID = "files"
         #expect(model.bodySize == CGSize(width: 520, height: 190))
+        #expect(homeTab.contentWidth == 852)
+        #expect(filesTab.contentWidth == 492)
+
+        home.value = 700
+        #expect(homeTab.contentWidth == 672)
+        #expect(model.bodySize.width == 520)
 
         model.selectedTabID = "home"
         home.value = nil
         #expect(model.bodySize.width == 520)
+        #expect(homeTab.contentWidth == 492)
     }
 
     @Test func expandedWidthStaysBetweenTheStandardAndTheMaximum() {
@@ -730,9 +742,11 @@ final class NotchViewModelTests {
         ])
         model.setExpanded(true)
         #expect(model.bodySize.width == 880)
+        #expect(model.selectedTab?.contentWidth == 852)
 
         home.value = 300
         #expect(model.bodySize.width == 520)
+        #expect(model.selectedTab?.contentWidth == 492)
     }
 
     @Test func expandedScreenFrameReadsTheTabsCurrentWidthOncePerCall() {

@@ -56,6 +56,19 @@ final class NotchViewModel {
         let icon: AnyView?
         let content: AnyView
 
+        @MainActor
+        var bodyWidth: CGFloat {
+            let standard = NotchTheme.expandedSize.width
+            guard let width = expandedWidth() else { return standard }
+            return min(max(width, standard), NotchTheme.maximumExpandedWidth)
+        }
+
+        /// The ears are outside the body. Only the two content margins come off.
+        @MainActor
+        var contentWidth: CGFloat {
+            bodyWidth - 2 * NotchTheme.contentPadding
+        }
+
         init(
             id: String,
             title: @escaping @MainActor () -> String,
@@ -309,9 +322,8 @@ final class NotchViewModel {
     /// detail. Also read while collapsed, so the expanded content keeps its
     /// layout while it rises and drops.
     var expandedBodyWidth: CGFloat {
-        let standard = NotchTheme.expandedSize.width
-        guard detail == nil, let width = selectedTab?.expandedWidth() else { return standard }
-        return min(max(width, standard), NotchTheme.maximumExpandedWidth)
+        guard detail == nil, let tab = selectedTab else { return NotchTheme.expandedSize.width }
+        return tab.bodyWidth
     }
 
     /// Size of the island body (without the ears) for the current state.

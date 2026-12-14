@@ -688,9 +688,13 @@ private struct ExpandedIslandView: View {
             ZStack {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                     let isSelected = index == selectedIndex
-                    ZStack {
+                    // The slot follows the outline, but each page stays centered
+                    // at its own width. A wider outgoing page cannot stretch the
+                    // incoming one or push the header out of place.
+                    Color.clear.overlay {
                         if model.shouldMountTab(tab.id, selectedID: shownID, wingFeatureID: wingFeatureID) {
                             tab.content
+                                .frame(width: tab.contentWidth)
                                 .environment(\.notchContentIsVisible, isSelected && model.isExpanded)
                                 .environment(
                                     \.notchTabMorph,
@@ -701,10 +705,9 @@ private struct ExpandedIslandView: View {
                                 .onAppear { model.tabDidAppear(tab.id) }
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .offset(x: CGFloat((index - selectedIndex).signum()) * NotchTheme.tabSwitchOffset)
                     .opacity(isSelected ? 1 : 0)
-                    .blur(radius: isSelected ? 0 : 6)
+                    .blur(radius: isSelected ? 0 : 3)
                     // Hidden tabs must not take clicks or drops meant for the visible one.
                     .allowsHitTesting(isSelected)
                     .accessibilityHidden(!isSelected)
