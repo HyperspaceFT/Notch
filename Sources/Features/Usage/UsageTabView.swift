@@ -165,6 +165,8 @@ private struct UsageWindowView: View {
     let now: Date
 
     var body: some View {
+        let pace = UsagePace(window: window, now: now)
+        let help = pace.map { UsageFormat.paceHelp($0) } ?? UsageFormat.limitName(window.duration)
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .center, spacing: 4) {
                 UsageWindowIcon(duration: window.duration, size: 11, color: NotchTheme.secondaryText)
@@ -174,9 +176,28 @@ private struct UsageWindowView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 4)
+                if let pace {
+                    ViewThatFits(in: .horizontal) {
+                        Text(UsageFormat.paceLabel(pace))
+                            .fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(pace.isOver ? .yellow : NotchTheme.secondaryText)
+                    if pace.isOver {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.yellow)
+                            .accessibilityLabel(help)
+                    }
+                }
                 UsagePercent(percent: window.percent, size: 13)
+                    .layoutPriority(1)
             }
-            UsageBar(percent: window.percent, provider: provider, height: 5)
+            .help(help)
+            UsageBar(percent: window.percent, provider: provider, height: 5, pace: pace)
+                .help(help)
+                .accessibilityValue(help)
             HStack(spacing: 4) {
                 if let resetsAt = window.resetsAt {
                     Text(UsageFormat.resetText(resetsAt, now: now))

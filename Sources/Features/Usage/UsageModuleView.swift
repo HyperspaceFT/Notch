@@ -207,7 +207,11 @@ private struct UsageHoverBubble: View {
                     if let reset = window.resetsAt {
                         // Only a visible reset countdown needs minute ticks.
                         TimelineView(.everyMinute) { context in
-                            bubble(title, detail: UsageFormat.resetText(reset, now: context.date))
+                            bubble(
+                                title,
+                                detail: UsageFormat.resetText(reset, now: context.date),
+                                pace: UsagePace(window: window, now: context.date)
+                            )
                         }
                     } else {
                         bubble(title, detail: nil)
@@ -233,11 +237,22 @@ private struct UsageHoverBubble: View {
 
     /// The limit's name and when it resets, or the provider and its state:
     /// never truncated, wrapping onto more lines as the card's width needs.
-    private func bubble(_ title: String, detail: String?) -> some View {
+    private func bubble(_ title: String, detail: String?, pace: UsagePace? = nil) -> some View {
         VStack(spacing: 2) {
             Text(title)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(NotchTheme.primaryText)
+            if let pace {
+                Text(UsageFormat.paceLabel(pace))
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(pace.isOver ? .yellow : NotchTheme.primaryText)
+                if pace.isOver {
+                    Text(localized(en: "Over pace", zh: "已超建议线"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.yellow)
+                }
+            }
             if let detail {
                 Text(detail)
                     .font(.system(size: 10))
@@ -336,7 +351,7 @@ private struct WindowColumn: View {
                     .minimumScaleFactor(0.5)
                     .frame(width: width)
             }
-            VerticalUsageBar(percent: window.percent, provider: provider)
+            TimedUsageBar(window: window, provider: provider)
                 .frame(width: width)
                 .frame(maxHeight: .infinity)
             if layout.showsIcons {
@@ -354,11 +369,36 @@ private struct WindowColumn: View {
     }
 }
 
+/// Keep the clock out of the card layout. A bar only ticks at its own
+/// hour/day boundaries and reset, and stops ticking when Home is hidden.
+private struct TimedUsageBar: View {
+    let window: UsageWindow
+    let provider: UsageProvider
+    @Environment(\.notchContentIsVisible) private var isVisible
+
+    private struct Schedule: TimelineSchedule {
+        let window: UsageWindow
+
+        func entries(from startDate: Date, mode: Mode) -> UnfoldFirstSequence<Date> {
+            UsagePace.dates(for: window, from: startDate)
+        }
+    }
+
+    var body: some View {
+        TimelineView(NotchTimelineSchedule(Schedule(window: window), paused: !isVisible)) { context in
+            let pace = UsagePace(window: window, now: context.date)
+            VerticalUsageBar(percent: window.percent, provider: provider, pace: pace)
+                .accessibilityValue(pace.map { UsageFormat.paceHelp($0) } ?? "")
+        }
+    }
+}
+
 /// A vertical capsule filled from the bottom to `percent` (at most 100): the
 /// provider's color, or yellow and red from 70% and 90%.
 struct VerticalUsageBar: View {
     let percent: Double
     let provider: UsageProvider
+    let pace: UsagePace?
 
     nonisolated static func fillRect(percent: Double, in size: CGSize) -> CGRect {
         let height = size.height * min(max(percent / 100, 0), 1)
@@ -372,10 +412,13 @@ struct VerticalUsageBar: View {
             let track = capsule.path(in: CGRect(origin: .zero, size: size))
             context.fill(track, with: .color(.white.opacity(0.14)))
             let level = Self.fillRect(percent: percent, in: size)
-            guard !level.isEmpty else { return }
-            // A very short fill is wider than it is tall and needs the track's rounded ends.
-            if level.height < size.width { context.clip(to: track) }
-            context.fill(capsule.path(in: level), with: .style(style))
+            if !level.isEmpty {
+                // Clip only the fill: the marker spans the track even at the rounded ends.
+                var fillContext = context
+                if level.height < size.width { fillContext.clip(to: track) }
+                fillContext.fill(capsule.path(in: level), with: .style(style))
+            }
+            pace?.drawMarker(in: &context, size: size, verticalBar: true)
         }
     }
 

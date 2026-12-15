@@ -15,12 +15,36 @@ extension UsageLevel {
     }
 }
 
+extension UsagePace {
+    /// Keep the entire marker visible even at the very start or end of the bar.
+    func markerRect(in size: CGSize, verticalBar: Bool) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let length = verticalBar ? size.height : size.width
+        let thickness = min(1.5, length)
+        let center = length * (verticalBar ? 1 - target / 100 : target / 100)
+        let offset = min(max(center - thickness / 2, 0), length - thickness)
+        return verticalBar
+            ? CGRect(x: 0, y: offset, width: size.width, height: thickness)
+            : CGRect(x: offset, y: 0, width: thickness, height: size.height)
+    }
+
+    /// A dark border keeps the tick legible over a white or yellow fill.
+    func drawMarker(in context: inout GraphicsContext, size: CGSize, verticalBar: Bool) {
+        let rect = markerRect(in: size, verticalBar: verticalBar)
+        guard !rect.isEmpty else { return }
+        let tick = Capsule().path(in: rect)
+        context.stroke(tick, with: .color(.black.opacity(0.75)), lineWidth: 2)
+        context.fill(tick, with: .color(isOver ? .yellow : .white))
+    }
+}
+
 /// A thin capsule filled to `percent` (at most 100): the provider's color, or
 /// yellow and red from 70% and 90%.
 struct UsageBar: View {
     let percent: Double
     let provider: UsageProvider
     let height: CGFloat
+    let pace: UsagePace?
 
     var body: some View {
         let fraction = min(max(percent / 100, 0), 1)
@@ -35,6 +59,14 @@ struct UsageBar: View {
             }
             .clipShape(.capsule)
             .frame(height: height)
+            .overlay {
+                if let pace {
+                    Canvas { context, size in
+                        pace.drawMarker(in: &context, size: size, verticalBar: false)
+                    }
+                    .frame(height: height + 2)
+                }
+            }
     }
 
     private var fill: AnyShapeStyle {
