@@ -98,6 +98,24 @@ struct UsagePaceTests {
         #expect(last.markerRect(in: .zero, verticalBar: true) == .zero)
     }
 
+    @Test func markerHoverBandFollowsTheTickAndStaysInsideEachBar() throws {
+        let window = UsageWindow(duration: 5 * hour, percent: 0, resetsAt: midnight + 5 * hour)
+        let pace = try #require(UsagePace(window: window, now: midnight, calendar: utc))
+        let vertical = pace.markerHoverRect(in: CGSize(width: 12, height: 100), verticalBar: true)
+        #expect(vertical == CGRect(x: 0, y: 77, width: 12, height: 6))
+        let horizontal = pace.markerHoverRect(in: CGSize(width: 100, height: 5), verticalBar: false)
+        #expect(horizontal == CGRect(x: 17, y: 0, width: 6, height: 5))
+        let end = try #require(UsagePace(window: window, now: midnight + 4 * hour, calendar: utc))
+        for size in [CGSize(width: 4, height: 32), CGSize(width: 100, height: 5)] {
+            for isVertical in [true, false] {
+                let band = end.markerHoverRect(in: size, verticalBar: isVertical)
+                #expect(CGRect(origin: .zero, size: size).contains(band))
+                #expect(band.contains(end.markerRect(in: size, verticalBar: isVertical)))
+            }
+        }
+        #expect(end.markerHoverRect(in: .zero, verticalBar: true) == .zero)
+    }
+
     @MainActor
     @Test func labelsExplainBothTargetsAndWarnings() throws {
         let weekly = UsageWindow(duration: 7 * day, percent: 0, resetsAt: midnight + 7 * day)

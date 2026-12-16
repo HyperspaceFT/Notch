@@ -131,3 +131,51 @@ struct UsageLimitNameTests {
         #expect(UsageFormat.limitName(0, language: zh) == "限额")
     }
 }
+
+@MainActor
+struct UsageHoverTests {
+    private let weekly = UsageHoverTarget(provider: .codex, window: 1)
+    private let session = UsageHoverTarget(provider: .codex, window: 0)
+
+    @Test func leavingTheMarkerReturnsToTheSameColumnsSummary() {
+        let hover = UsageModuleHover()
+        hover.enter(weekly)
+        #expect(!hover.isOnMarker)
+        hover.enter(weekly, onMarker: true)
+        #expect(hover.isOnMarker)
+        hover.leaveMarker(weekly)
+        #expect(hover.target == weekly)
+        #expect(!hover.isOnMarker)
+    }
+
+    @Test func aDirectMarkerEntrySurvivesTheEnclosingColumnsEnter() {
+        let hover = UsageModuleHover()
+        hover.enter(weekly, onMarker: true)
+        hover.enter(weekly)
+        #expect(hover.target == weekly)
+        #expect(hover.isOnMarker)
+        hover.leave(weekly)
+        #expect(hover.target == nil)
+        #expect(!hover.isOnMarker)
+    }
+
+    @Test func crossingColumnsAndClosingDoNotCarryGoalDetailsOver() {
+        let hover = UsageModuleHover()
+        hover.enter(weekly, onMarker: true)
+        hover.enter(session)
+        #expect(!hover.isOnMarker)
+        hover.enter(session, onMarker: true)
+        hover.leaveMarker(weekly)
+        hover.leave(weekly)
+        #expect(hover.target == session)
+        #expect(hover.isOnMarker)
+        hover.clear()
+        hover.enter(session)
+        #expect(!hover.isOnMarker)
+    }
+
+    @Test func ordinaryHoverShowsTheRoundedUseInBothLanguages() {
+        #expect(UsageFormat.usedText(41.9, language: .simplifiedChinese) == "已用 42%")
+        #expect(UsageFormat.usedText(41.9, language: .english) == "42% used")
+    }
+}

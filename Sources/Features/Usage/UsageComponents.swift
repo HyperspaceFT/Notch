@@ -3,6 +3,13 @@ import NotchKit
 import NotchUI
 import SwiftUI
 
+extension UsageFormat {
+    static func usedText(_ percent: Double, language: AppLanguage = Localization.shared.language) -> String {
+        let value = Int(percent.rounded())
+        return language == .english ? "\(value)% used" : "已用 \(value)%"
+    }
+}
+
 extension UsageLevel {
     /// The color of a percent at this level; `nil` for normal, which keeps the
     /// surrounding text's color.
@@ -22,15 +29,21 @@ extension UsagePace {
     }
 
     /// Keep the entire marker visible even at the very start or end of the bar.
-    func markerRect(in size: CGSize, verticalBar: Bool) -> CGRect {
+    func markerRect(in size: CGSize, verticalBar: Bool, thickness: CGFloat = 1.5) -> CGRect {
         guard size.width > 0, size.height > 0 else { return .zero }
         let length = verticalBar ? size.height : size.width
-        let thickness = min(1.5, length)
+        let thickness = min(thickness, length)
         let center = length * (verticalBar ? 1 - target / 100 : target / 100)
         let offset = min(max(center - thickness / 2, 0), length - thickness)
         return verticalBar
             ? CGRect(x: 0, y: offset, width: size.width, height: thickness)
             : CGRect(x: offset, y: 0, width: thickness, height: size.height)
+    }
+
+    /// Give the thin tick a six-point hover band without crossing into a
+    /// neighbouring bar or changing the size of the visible marker.
+    func markerHoverRect(in size: CGSize, verticalBar: Bool) -> CGRect {
+        markerRect(in: size, verticalBar: verticalBar, thickness: 6)
     }
 
     /// A dark border keeps the tick legible over a white or yellow fill.
@@ -50,6 +63,7 @@ struct UsageBar: View {
     let provider: UsageProvider
     let height: CGFloat
     let pace: UsagePace?
+    let usageHelp: String
 
     var body: some View {
         let fraction = min(max(percent / 100, 0), 1)
@@ -72,6 +86,27 @@ struct UsageBar: View {
                     .frame(height: height + 2)
                 }
             }
+            .overlay {
+                if let pace {
+                    // Keep native tooltip regions disjoint so the bar's help
+                    // never wins over the marker's when the pointer stops.
+                    GeometryReader { proxy in
+                        let band = pace.markerHoverRect(in: proxy.size, verticalBar: false)
+                        HStack(spacing: 0) {
+                            helpRegion(usageHelp, width: band.minX)
+                            helpRegion(UsageFormat.paceHelp(pace), width: band.width)
+                            helpRegion(usageHelp, width: max(0, proxy.size.width - band.maxX))
+                        }
+                    }
+                    .frame(height: height + 2)
+                } else {
+                    Color.clear.contentShape(.rect).help(usageHelp)
+                }
+            }
+    }
+
+    private func helpRegion(_ text: String, width: CGFloat) -> some View {
+        Color.clear.frame(width: width).contentShape(.rect).help(text)
     }
 
     private var fill: AnyShapeStyle {

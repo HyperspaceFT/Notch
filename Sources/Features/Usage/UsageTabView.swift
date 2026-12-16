@@ -173,7 +173,9 @@ private struct UsageWindowView: View {
 
     var body: some View {
         let pace = UsagePace(window: window, now: now, weeklyGoal: weeklyGoal)
-        let help = pace.map { UsageFormat.paceHelp($0) } ?? UsageFormat.limitName(window.duration)
+        let used = UsageFormat.usedText(window.percent)
+        let summary = window.resetsAt.map { used + " · " + UsageFormat.resetText($0, now: now) } ?? used
+        let help = pace.map { UsageFormat.paceHelp($0) } ?? summary
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .center, spacing: 4) {
                 UsageWindowIcon(duration: window.duration, size: 11, color: NotchTheme.secondaryText)
@@ -206,10 +208,9 @@ private struct UsageWindowView: View {
                 UsagePercent(percent: window.percent, size: 13)
                     .layoutPriority(1)
             }
-            .help(help)
-            UsageBar(percent: window.percent, provider: provider, height: 5, pace: pace)
-                .help(help)
-                .accessibilityValue(help)
+            .help(summary)
+            UsageBar(percent: window.percent, provider: provider, height: 5, pace: pace, usageHelp: summary)
+                .accessibilityValue(pace == nil ? summary : summary + " · " + help)
             HStack(spacing: 4) {
                 if let resetsAt = window.resetsAt {
                     Text(UsageFormat.resetText(resetsAt, now: now))

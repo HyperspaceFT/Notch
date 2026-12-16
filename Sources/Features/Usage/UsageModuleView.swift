@@ -15,14 +15,32 @@ struct UsageHoverTarget: Equatable {
 @MainActor
 @Observable
 final class UsageModuleHover {
-    var target: UsageHoverTarget?
+    private(set) var target: UsageHoverTarget?
+    private(set) var isOnMarker = false
+
+    /// The marker and its enclosing column can receive their enters in either order.
+    func enter(_ target: UsageHoverTarget, onMarker: Bool = false) {
+        if self.target != target {
+            self.target = target
+            isOnMarker = onMarker
+        } else if onMarker {
+            isOnMarker = true
+        }
+    }
+
+    func leaveMarker(_ target: UsageHoverTarget) {
+        if self.target == target, isOnMarker { isOnMarker = false }
+    }
 
     /// Clears the target on hover-out only if it is still `target`, so moving
     /// straight onto the next column does not clear that one's.
     func leave(_ target: UsageHoverTarget) {
-        if self.target == target {
-            self.target = nil
-        }
+        if self.target == target { clear() }
+    }
+
+    func clear() {
+        target = nil
+        isOnMarker = false
     }
 }
 
@@ -91,8 +109,8 @@ struct UsageModuleLayout: Equatable, Sendable {
 /// window (the short window left, the weekly one right), with the percent above
 /// each bar and the window's icon below. A Debug sample with more providers
 /// than the width was made for still fits, its bars thinner and without those
-/// (`UsageModuleLayout`). Hovering a bar shows the limit's name and when it
-/// resets in a bubble over the card. A click opens the Usage tab.
+/// (`UsageModuleLayout`). Hovering a bar shows usage and reset time; its
+/// marker shows the pace details. A click opens the Usage tab.
 struct UsageModuleView: View {
     let model: UsageModel
     let hover: UsageModuleHover
@@ -203,21 +221,23 @@ private struct UsageHoverBubble: View {
             if isVisible, let target = hover.target, model.displayedProviders.contains(target.provider) {
                 let status = model.status(of: target.provider)
                 if let index = target.window, let window = status.report?.windows[safe: index] {
-                    let title = UsageFormat.limitName(window.duration)
+                    let used = UsageFormat.usedText(window.percent)
                     if let reset = window.resetsAt {
                         // Only a visible reset countdown needs minute ticks.
                         TimelineView(.everyMinute) { context in
-                            bubble(
-                                title,
-                                detail: UsageFormat.resetText(reset, now: context.date),
-                                pace: UsagePace(
-                                    window: window, now: context.date,
-                                    weeklyGoal: model.settings[weeklyGoal: target.provider]
-                                )
-                            )
+                            if hover.isOnMarker, let pace = UsagePace(
+                                window: window, now: context.date,
+                                weeklyGoal: model.settings[weeklyGoal: target.provider]
+                            ) {
+                                let title = pace.goal == nil ? UsageFormat.limitName(window.duration)
+                                    : localized(en: "Weekly goal", zh: "每周目标")
+                                bubble(title, detail: nil, pace: pace)
+                            } else {
+                                bubble(used, detail: UsageFormat.resetText(reset, now: context.date))
+                            }
                         }
                     } else {
-                        bubble(title, detail: nil)
+                        bubble(used, detail: nil)
                     }
                 } else {
                     let state = switch status.state {
@@ -231,14 +251,14 @@ private struct UsageHoverBubble: View {
         .animation(.smooth(duration: 0.15), value: hover.target)
         // A tab switch or collapse can take the pointer away without a hover exit.
         .onChange(of: isVisible) {
-            if !isVisible, hover.target != nil { hover.target = nil }
+            if !isVisible, hover.target != nil { hover.clear() }
         }
         .onDisappear {
-            if hover.target != nil { hover.target = nil }
+            if hover.target != nil { hover.clear() }
         }
     }
 
-    /// The limit's name and when it resets, or the provider and its state:
+    /// Usage and reset, pace details, or the provider and its state:
     /// never truncated, wrapping onto more lines as the card's width needs.
     private func bubble(_ title: String, detail: String?, pace: UsagePace? = nil) -> some View {
         VStack(spacing: 2) {
@@ -314,7 +334,7 @@ private struct ProviderGroup: View {
                     .contentShape(.rect)
                     .onHover { inside in
                         let target = UsageHoverTarget(provider: provider, window: nil)
-                        if inside { hover.target = target } else { hover.leave(target) }
+                        if inside { hover.enter(target) } else { hover.leave(target) }
                     }
             }
         }
@@ -363,7 +383,7 @@ private struct WindowColumn: View {
                     .minimumScaleFactor(0.5)
                     .frame(width: width)
             }
-            TimedUsageBar(window: window, weeklyGoal: weeklyGoal, provider: provider)
+            TimedUsageBar(window: window, weeklyGoal: weeklyGoal, provider: provider, target: target, hover: hover)
                 .frame(width: width)
                 .frame(maxHeight: .infinity)
             if layout.showsIcons {
@@ -376,7 +396,7 @@ private struct WindowColumn: View {
         }
         .contentShape(.rect)
         .onHover { inside in
-            if inside { hover.target = target } else { hover.leave(target) }
+            if inside { hover.enter(target) } else { hover.leave(target) }
         }
     }
 }
@@ -387,6 +407,8 @@ private struct TimedUsageBar: View {
     let window: UsageWindow
     let weeklyGoal: WeeklyUsageGoal
     let provider: UsageProvider
+    let target: UsageHoverTarget
+    let hover: UsageModuleHover
     @Environment(\.notchContentIsVisible) private var isVisible
 
     private struct Schedule: TimelineSchedule {
@@ -403,6 +425,22 @@ private struct TimedUsageBar: View {
         TimelineView(NotchTimelineSchedule(schedule, paused: !isVisible)) { context in
             let pace = UsagePace(window: window, now: context.date, weeklyGoal: weeklyGoal)
             VerticalUsageBar(percent: window.percent, provider: provider, pace: pace)
+                .overlay {
+                    if let pace {
+                        GeometryReader { proxy in
+                            let band = pace.markerHoverRect(in: proxy.size, verticalBar: true)
+                            Color.clear
+                                .frame(width: band.width, height: band.height)
+                                .contentShape(.rect)
+                                .onHover { inside in
+                                    if inside && isVisible { hover.enter(target, onMarker: true) }
+                                    else { hover.leaveMarker(target) }
+                                }
+                                .onDisappear { hover.leaveMarker(target) }
+                                .position(x: band.midX, y: band.midY)
+                        }
+                    }
+                }
                 .accessibilityValue(pace.map { UsageFormat.paceHelp($0) } ?? "")
         }
     }
