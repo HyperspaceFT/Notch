@@ -13,6 +13,8 @@ struct UsagePace: Equatable, Sendable {
         let percent: Int
         let gap: Double
         let timeLeft: TimeInterval
+        let milestone: Date
+        let deadline: Date
         let state: State
     }
 
@@ -31,6 +33,14 @@ struct UsagePace: Equatable, Sendable {
         window: UsageWindow, now: Date, calendar: Calendar = .current,
         weeklyGoal: WeeklyUsageGoal? = nil
     ) {
+        // An existing minute timeline may still hold the tick just before a
+        // settings edit. Start at the saved instant instead of showing the old pace.
+        var now = now
+        if let plan = weeklyGoal, plan.isEnabled, let anchor = plan.anchor,
+           window.duration == WeeklyUsageGoal.week, let reset = window.resetsAt,
+           anchor.matches(reset), now < anchor.start, anchor.start.timeIntervalSince(now) < 60 {
+            now = anchor.start
+        }
         guard let duration = window.duration, let reset = window.resetsAt,
               window.percent.isFinite, window.percent >= 0,
               reset > now, reset.timeIntervalSince(now) <= duration else { return nil }
@@ -42,16 +52,23 @@ struct UsagePace: Equatable, Sendable {
         guard let interval = calendar.dateInterval(of: period == .day ? .day : .hour, for: now),
               interval.end > now else { return nil }
         let end = min(interval.end, reset)
-        if period == .day, let plan = weeklyGoal, plan.isEnabled, plan.isValid {
-            // The deadline follows the provider's reset, even when the user
-            // enables the goal midweek. Only the daily marks use local midnight.
-            let start = reset.addingTimeInterval(-duration)
-            let span = Double(plan.days) * 86400
-            let deadline = start.addingTimeInterval(span)
+        if period == .day, let plan = weeklyGoal, plan.isEnabled, plan.isValid,
+           let anchor = plan.anchor, now >= anchor.start, now < anchor.reset,
+           anchor.matches(reset) {
+            // A provider may round a relative reset by a few seconds. Keep the
+            // saved timestamps fixed and never apply them to another cycle.
+            let deadline = anchor.deadline
+            let span = deadline.timeIntervalSince(anchor.start)
             let reminder = deadline.addingTimeInterval(-86400)
             let total = Double(plan.percent)
+            // Each milestone is one day from setup, capped at the chosen hour.
+            // Starting at 40% with 48h to reach 100% gives 70% for the first 24h.
+            let daysElapsed = floor(now.timeIntervalSince(anchor.start) / 86400)
+            let previous = anchor.start.addingTimeInterval(daysElapsed * 86400)
+            let milestone = min(previous.addingTimeInterval(86400), deadline)
             func expected(by date: Date) -> Double {
-                total * min(max(date.timeIntervalSince(start), 0), span) / span
+                let fraction = min(max(date.timeIntervalSince(anchor.start) / span, 0), 1)
+                return anchor.used + (total - anchor.used) * fraction
             }
             let state: GoalProgress.State
             if window.percent >= total {
@@ -60,21 +77,21 @@ struct UsagePace: Equatable, Sendable {
                 state = .overdue
             } else if now >= reminder {
                 state = .dueSoon
-            } else if window.percent < expected(by: interval.start) {
-                // Give the user the whole of today to meet today's target.
+            } else if window.percent < expected(by: previous) {
+                // Give the user the whole interval to meet the next target.
                 state = .behind
             } else {
                 state = .onTrack
             }
             goal = GoalProgress(
                 percent: plan.percent, gap: max(0, total - window.percent),
-                timeLeft: deadline.timeIntervalSince(now), state: state
+                timeLeft: deadline.timeIntervalSince(now), milestone: milestone, deadline: deadline, state: state
             )
-            target = state == .reached ? total : expected(by: end)
+            target = state == .reached ? total : expected(by: milestone)
             switch state {
-            case .reached, .overdue: validUntil = reset
-            case .dueSoon: validUntil = min(end, deadline)
-            case .behind, .onTrack: validUntil = min(end, reminder)
+            case .reached, .overdue: validUntil = min(reset, anchor.reset)
+            case .dueSoon: validUntil = min(milestone, reset)
+            case .behind, .onTrack: validUntil = min(milestone, reminder, reset)
             }
         } else {
             goal = nil
@@ -97,7 +114,9 @@ struct UsagePace: Equatable, Sendable {
 }
 
 extension UsageFormat {
-    static func paceLabel(_ pace: UsagePace, language: AppLanguage = Localization.shared.language) -> String {
+    static func paceLabel(
+        _ pace: UsagePace, language: AppLanguage = Localization.shared.language, calendar: Calendar = .current
+    ) -> String {
         let value = pace.target.formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US_POSIX")))
         if let goal = pace.goal {
             if goal.state == .reached {
@@ -106,7 +125,8 @@ extension UsageFormat {
             if goal.state == .overdue {
                 return language == .english ? "\(goal.percent)% overdue" : "目标 \(goal.percent)% 已到期"
             }
-            return language == .english ? "Aim for \(value)% today" : "今日目标 \(value)%"
+            let time = goalDate(goal.milestone, calendar: calendar)
+            return language == .english ? "\(value)% by \(time)" : "\(time) 前用到 \(value)%"
         }
         switch (language, pace.period) {
         case (.simplifiedChinese, .day): return "今日建议 ≤ \(value)%"
@@ -116,11 +136,20 @@ extension UsageFormat {
         }
     }
 
-    static func paceHelp(_ pace: UsagePace, language: AppLanguage = Localization.shared.language) -> String {
-        let label = paceLabel(pace, language: language)
+    private static func goalDate(_ date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        return String(format: "%d/%d %02d:%02d", parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    static func paceHelp(
+        _ pace: UsagePace, language: AppLanguage = Localization.shared.language, calendar: Calendar = .current
+    ) -> String {
+        let label = paceLabel(pace, language: language, calendar: calendar)
         if let goal = pace.goal {
             guard let detail = goalDetail(goal, language: language) else { return label }
-            return "\(label) · \(detail)"
+            let deadline = goalDate(goal.deadline, calendar: calendar)
+            let due = language == .english ? "Deadline \(deadline)" : "截止 \(deadline)"
+            return "\(label) · \(detail) · \(due)"
         }
         guard pace.isOver else { return label }
         return language == .english ? "\(label) · Over pace" : "\(label) · 已超出建议用量"

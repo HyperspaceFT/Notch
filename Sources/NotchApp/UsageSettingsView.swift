@@ -38,7 +38,11 @@ struct UsageSettingsView: View {
             }
             .toggleStyle(.switch)
             if settings.isShown(provider) {
-                weeklyGoalControls(provider)
+                TimelineView(.everyMinute) { _ in
+                    VStack(alignment: .leading, spacing: 8) {
+                        weeklyGoalControls(provider)
+                    }
+                }
             }
             HStack {
                 Spacer()
@@ -78,38 +82,111 @@ struct UsageSettingsView: View {
 
     @ViewBuilder
     private func weeklyGoalControls(_ provider: UsageProvider) -> some View {
-        let goal = Binding(
-            get: { settings[weeklyGoal: provider] },
-            set: { settings[weeklyGoal: provider] = $0 }
-        )
-        Toggle(localized(en: "Weekly usage goal", zh: "每周用量目标"), isOn: goal.isEnabled)
-            .toggleStyle(.switch)
-        if goal.wrappedValue.isEnabled {
-            let days = goal.wrappedValue.days
-            Stepper(value: goal.days, in: WeeklyUsageGoal.daysRange) {
-                Text(days == 1
-                    ? localized(en: "Within 1 day of reset", zh: "每周重置后 1 天内")
-                    : localized(en: "Within \(days) days of reset", zh: "每周重置后 \(days) 天内"))
-                    .monospacedDigit()
+        let goal = settings[weeklyGoal: provider]
+        let now = Date()
+        let window = model.weeklyWindow(for: provider, now: now)
+        let refreshing = model.isRefreshing(provider)
+        let canSchedule = window?.resetsAt.map { reset in
+            (Calendar.current.dateInterval(of: .hour, for: now)?.end ?? .distantFuture) <= reset
+        } ?? false
+        Toggle(localized(en: "Weekly usage goal", zh: "每周用量目标"), isOn: Binding(
+            get: { settings[weeklyGoal: provider].isEnabled },
+            set: { enabled in
+                if enabled {
+                    setDeadline(nil, for: provider)
+                } else {
+                    settings[weeklyGoal: provider].isEnabled = false
+                }
+            }
+        ))
+        .toggleStyle(.switch)
+        .disabled(!goal.isEnabled && (!canSchedule || refreshing))
+        if goal.isEnabled, let deadline = goal.deadline {
+            if let window {
+                deadlineControls(provider, window: window, deadline: deadline, now: now)
+                    .disabled(refreshing)
+            } else {
+                LabeledContent(localized(en: "Goal deadline", zh: "目标截止时间")) {
+                    Text(deadline.formatted(date: .abbreviated, time: .shortened))
+                }
             }
             HStack {
                 let range = WeeklyUsageGoal.percentRange
                 Slider(value: Binding(
-                    get: { Double(goal.wrappedValue.percent) },
-                    set: { goal.percent.wrappedValue = Int($0.rounded()) }
-                ), in: Double(range.lowerBound)...Double(range.upperBound), step: 1) {
+                    get: { Double(settings[weeklyGoal: provider].percent) },
+                    set: { settings[weeklyGoal: provider].percent = Int($0.rounded()) }
+                ), in: Double(range.lowerBound)...Double(range.upperBound)) {
                     Text(localized(en: "Use", zh: "累计用到"))
                 }
-                Text("\(goal.wrappedValue.percent)%")
+                .disabled(window == nil || deadline <= now)
+                Text("\(goal.percent)%")
                     .monospacedDigit()
                     .frame(width: 44, alignment: .trailing)
             }
-            Text(localized(
-                en: "The weekly bar shows today's target. Yellow means you're behind or in the last 24 hours with usage left to reach your goal.",
-                zh: "周用量条显示今日累计目标。进度落后，或距截止不足一天仍未达标时，标线变黄。"
-            ))
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            if let reset = window?.resetsAt {
+                let date = reset.formatted(date: .abbreviated, time: .shortened)
+                Text(localized(
+                    en: "The goal starts from your current usage. Your provider still resets the limit on \(date).",
+                    zh: "从设置时的已用量开始计算。服务商仍会在 \(date) 重置周额度。"
+                ))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+        }
+        if !canSchedule {
+            Text(window == nil
+                ? localized(en: "A current weekly report is required to set a goal.", zh: "读取到本周用量后即可设置目标。")
+                : localized(en: "No full hour boundary remains before reset.", zh: "本周重置前已没有可选的整点。"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func setDeadline(_ deadline: Date?, for provider: UsageProvider) {
+        let now = Date()
+        guard !model.isRefreshing(provider), let window = model.weeklyWindow(for: provider, now: now) else { return }
+        var goal = settings[weeklyGoal: provider]
+        goal.schedule(with: window, now: now, deadline: deadline)
+        settings[weeklyGoal: provider] = goal
+    }
+
+    private func deadlineControls(
+        _ provider: UsageProvider, window: UsageWindow, deadline: Date, now: Date
+    ) -> some View {
+        let calendar = Calendar.current
+        let timeStyle = Date.FormatStyle.dateTime.hour().minute().timeZone().locale(Locale(identifier: "en_GB"))
+        let hours = WeeklyUsageGoal.hours(for: window, now: now, calendar: calendar)
+        let days = Dictionary(grouping: hours) { calendar.startOfDay(for: $0) }
+        let selectedDay = calendar.startOfDay(for: deadline)
+        let times = days[selectedDay] ?? []
+        return LabeledContent(localized(en: "Goal deadline", zh: "目标截止时间")) {
+            HStack {
+                Menu {
+                    ForEach(days.keys.sorted(), id: \.self) { day in
+                        Button(day.formatted(.dateTime.weekday().month().day())) {
+                            guard let options = days[day], let first = options.first else { return }
+                            let hour = calendar.component(.hour, from: deadline)
+                            let match = options.first { calendar.component(.hour, from: $0) == hour }
+                            setDeadline(match ?? first, for: provider)
+                        }
+                    }
+                } label: {
+                    Text(deadline.formatted(.dateTime.weekday().month().day()))
+                }
+                .disabled(days.isEmpty)
+                Menu {
+                    ForEach(times, id: \.self) { date in
+                        Button(date.formatted(timeStyle)) {
+                            setDeadline(date, for: provider)
+                        }
+                    }
+                } label: {
+                    Text(deadline.formatted(timeStyle))
+                }
+                .disabled(times.isEmpty)
+            }
+            .fixedSize()
+            .monospacedDigit()
         }
     }
 

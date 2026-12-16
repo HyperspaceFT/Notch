@@ -1,11 +1,18 @@
 import Foundation
+import NotchKit
 import Testing
 @testable import UsageFeature
 
 struct WeeklyUsageGoalTests {
     private let day: TimeInterval = 86400
     private let start = Date(timeIntervalSince1970: 0)
-    private let plan = WeeklyUsageGoal(isEnabled: true, days: 5, percent: 80)
+    private var plan: WeeklyUsageGoal {
+        var goal = WeeklyUsageGoal()
+        goal.percent = 80
+        let window = UsageWindow(duration: 7 * day, percent: 0, resetsAt: start + 7 * day)
+        goal.schedule(with: window, now: start, deadline: start + 5 * day, calendar: utc)
+        return goal
+    }
     private let utc: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
@@ -17,7 +24,7 @@ struct WeeklyUsageGoalTests {
         return try #require(UsagePace(window: window, now: start + days * day, calendar: utc, weeklyGoal: plan))
     }
 
-    @Test func goalsAreCumulativeAndStartAtTheProvidersReset() throws {
+    @Test func goalsAreCumulativeAndStartAtSetup() throws {
         let first = try pace(0, after: 0)
         #expect(first.target == 16)
         #expect(!first.needsAttention)
@@ -55,29 +62,107 @@ struct WeeklyUsageGoalTests {
         #expect(!over.needsAttention)
     }
 
-    @Test func aMiddayResetKeepsBothReminderBoundariesAndStartsANewWeek() throws {
-        let noon = start + day / 2
-        let reset = noon + 7 * day
-        var window = UsageWindow(duration: 7 * day, percent: 0, resetsAt: reset)
-        let dates = Array(UsagePace.dates(for: window, from: noon, calendar: utc, weeklyGoal: plan))
-        #expect(dates == [noon, start + day, start + 2 * day, start + 3 * day, start + 4 * day,
-                          noon + 4 * day, start + 5 * day, noon + 5 * day, reset])
-        #expect(UsagePace(window: window, now: reset, calendar: utc, weeklyGoal: plan) == nil)
+    @Test func fortyPercentWithTwoDaysLeftGivesSeventyForTheFirstDay() throws {
+        let setup = start + 3.5 * day
+        let deadline = setup + 2 * day
+        let reset = start + 7 * day
+        var window = UsageWindow(duration: 7 * day, percent: 40, resetsAt: reset)
+        var goal = WeeklyUsageGoal()
+        goal.schedule(with: window, now: setup, deadline: deadline, calendar: utc)
+        let first = try #require(UsagePace(window: window, now: setup, calendar: utc, weeklyGoal: goal))
+        #expect(first.target == 70)
+        #expect(first.goal?.milestone == setup + day)
+        #expect(first.goal?.timeLeft == 2 * day)
+        window.percent = 60
+        let later = try #require(UsagePace(window: window, now: setup + 0.9 * day, calendar: utc, weeklyGoal: goal))
+        #expect(later.target == 70)
+        #expect(later.goal?.gap == 40)
+        let second = try #require(UsagePace(window: window, now: setup + day, calendar: utc, weeklyGoal: goal))
+        #expect(second.target == 100)
+        #expect(second.goal?.state == .dueSoon)
+        let dates = Array(UsagePace.dates(for: window, from: setup, calendar: utc, weeklyGoal: goal))
+        #expect(dates == [setup, setup + day, deadline, reset])
+        #expect(UsagePace(window: window, now: reset, calendar: utc, weeklyGoal: goal) == nil)
         window.resetsAt = reset + 7 * day
-        let next = try #require(UsagePace(window: window, now: reset, calendar: utc, weeklyGoal: plan))
-        #expect(next.target == 8)
-        #expect(next.goal?.timeLeft == 5 * day)
-        #expect(next.goal?.state == .onTrack)
+        let next = try #require(UsagePace(window: window, now: reset, calendar: utc, weeklyGoal: goal))
+        #expect(next.goal == nil)
+        #expect(next.target == 100.0 / 7)
+    }
+
+    @MainActor
+    @Test func aMinuteTickBeforeSetupAndPercentEditsKeepTheFixedAnchor() throws {
+        let setup = start + 14 * 3600 + 37
+        let deadline = start + 2 * day
+        var window = UsageWindow(duration: 7 * day, percent: 40, resetsAt: start + 7 * day)
+        var goal = WeeklyUsageGoal()
+        goal.schedule(with: window, now: setup, deadline: deadline, calendar: utc)
+        let tick = try #require(UsagePace(window: window, now: setup - 37, calendar: utc, weeklyGoal: goal))
+        #expect(tick.goal?.milestone == setup + day)
+        #expect(tick.goal?.timeLeft == deadline.timeIntervalSince(setup))
+        for language in [AppLanguage.english, .simplifiedChinese] {
+            let text = UsageFormat.paceHelp(tick, language: language, calendar: utc)
+            #expect(text.contains("14:00"))
+            #expect(text.contains("00:00"))
+        }
+        let original = goal.anchor
+        window.percent = 55
+        goal.schedule(with: window, now: setup + 3600, deadline: deadline, calendar: utc)
+        goal.percent = 90
+        #expect(goal.anchor == original)
+        goal.schedule(with: window, now: setup + 3600, deadline: deadline + 3600, calendar: utc)
+        #expect(goal.anchor?.used == 55)
+        #expect(goal.anchor?.start == setup + 3600)
+        #expect(goal.deadline == deadline + 3600)
+    }
+
+    @Test func partialDaysUseExactTimeAndOnlyFutureHoursCanBeSelected() throws {
+        let hour: TimeInterval = 3600
+        let now = start + 1800
+        let reset = start + 50 * hour + 1800
+        let window = UsageWindow(duration: 7 * day, percent: 20, resetsAt: reset)
+        let hours = WeeklyUsageGoal.hours(for: window, now: now, calendar: utc)
+        #expect(hours.first == start + hour)
+        #expect(hours.last == start + 50 * hour)
+        var goal = WeeklyUsageGoal()
+        let deadline = start + 36 * hour
+        goal.schedule(with: window, now: now, deadline: deadline, calendar: utc)
+        let pace = try #require(UsagePace(window: window, now: now, calendar: utc, weeklyGoal: goal))
+        #expect(abs(pace.target - (20 + 80 * 24 / 35.5)) < 0.0001)
+        #expect(pace.validUntil == deadline - day)
+        let due = try #require(UsagePace(window: window, now: deadline, calendar: utc, weeklyGoal: goal))
+        #expect(due.goal?.state == .overdue)
+        let original = goal
+        for invalid in [start, now, deadline + 60, reset + hour] {
+            goal.schedule(with: window, now: now, deadline: invalid, calendar: utc)
+            #expect(goal == original)
+        }
+        #expect(WeeklyUsageGoal.hours(for: window, now: reset - 60, calendar: utc).isEmpty)
+    }
+
+    @Test func springAndAutumnHourChoicesFollowTheActualClock() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Toronto"))
+        for (month, dayOfMonth, expected) in [(3, 8, [1, 3, 4, 5]), (11, 1, [1, 1, 2, 3])] {
+            let now = try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: dayOfMonth)))
+            let window = UsageWindow(duration: 7 * day, percent: 10, resetsAt: now + 4 * 3600)
+            let hours = WeeklyUsageGoal.hours(for: window, now: now, calendar: calendar)
+            #expect(hours.map { calendar.component(.hour, from: $0) } == expected)
+            for date in hours {
+                var goal = WeeklyUsageGoal()
+                goal.schedule(with: window, now: now, deadline: date, calendar: calendar)
+                #expect(goal.deadline == date)
+            }
+        }
     }
 
     @Test func disabledInvalidAndNonWeeklyPlansKeepTheirOriginalPace() {
         let weekly = UsageWindow(duration: 7 * day, percent: 30, resetsAt: start + 7 * day)
         let baseline = UsagePace(window: weekly, now: start, calendar: utc)
-        for goal in [
-            WeeklyUsageGoal(), WeeklyUsageGoal(isEnabled: true, days: 0),
-            WeeklyUsageGoal(isEnabled: true, days: 8), WeeklyUsageGoal(isEnabled: true, percent: 101),
-            WeeklyUsageGoal(isEnabled: true, percent: 0),
-        ] {
+        var disabled = plan
+        disabled.isEnabled = false
+        var invalid = plan
+        invalid.percent = 101
+        for goal in [WeeklyUsageGoal(), disabled, invalid] {
             #expect(UsagePace(window: weekly, now: start, calendar: utc, weeklyGoal: goal) == baseline)
         }
         for duration: TimeInterval in [18000, 86400] {
@@ -99,11 +184,13 @@ struct WeeklyUsageGoalTests {
         let settings = UsageSettings(defaults: defaults)
         #expect(!settings[weeklyGoal: .codex].isEnabled)
         settings[weeklyGoal: .codex] = plan
-        settings[weeklyGoal: .claude] = WeeklyUsageGoal(isEnabled: true, days: 1, percent: 1)
-        settings[weeklyGoal: .codex].days = 8
+        var other = plan
+        other.percent = 1
+        settings[weeklyGoal: .claude] = other
+        settings[weeklyGoal: .codex].percent = 101
         let saved = UsageSettings(defaults: defaults)
         #expect(saved[weeklyGoal: .codex] == plan)
-        #expect(saved[weeklyGoal: .claude].days == 1)
+        #expect(saved[weeklyGoal: .claude].isEnabled)
         #expect(saved[weeklyGoal: .claude].percent == 1)
         #expect(!saved[weeklyGoal: .grok].isEnabled)
         #expect(saved.shownProviders.isEmpty)
@@ -111,14 +198,51 @@ struct WeeklyUsageGoalTests {
         let disabled = UsageSettings(defaults: defaults)[weeklyGoal: .codex]
         #expect(!disabled.isEnabled)
         #expect(disabled.percent == 80)
-        #expect(disabled.days == 5)
+        #expect(disabled.deadline == start + 5 * day)
+    }
+
+    @MainActor
+    @Test func legacyDaysConvertOnceOnARealReportAndExpireAtReset() throws {
+        let suite = "WeeklyUsageGoalTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = #"{"isEnabled":true,"days":2,"percent":90}"#
+        defaults.set(Data(old.utf8), forKey: "NotchUsageWeeklyGoal.codex")
+        let settings = UsageSettings(defaults: defaults)
+        let now = start + 3 * day + 600
+        let reset = start + 7 * day
+        var report = UsageReport(plan: "", windows: [])
+        settings.reconcileGoal(for: .codex, report: report, now: now)
+        #expect(settings[weeklyGoal: .codex].deadline == nil)
+        report.windows = [UsageWindow(duration: 7 * day, percent: 40, resetsAt: reset)]
+        settings.reconcileGoal(for: .codex, report: report, now: now)
+        let saved = settings[weeklyGoal: .codex]
+        #expect(saved.anchor?.used == 40)
+        #expect(saved.anchor?.start == now)
+        #expect(saved.percent == 90)
+        let deadline = try #require(saved.deadline)
+        #expect(deadline >= now + 2 * day && deadline < now + 2 * day + 3600)
+        let restored = UsageSettings(defaults: defaults)
+        report.windows[0].percent = 65
+        restored.reconcileGoal(for: .codex, report: report, now: now + day)
+        #expect(restored[weeklyGoal: .codex] == saved)
+        report.windows[0].resetsAt = reset + 30
+        restored.reconcileGoal(for: .codex, report: report, now: now + day)
+        #expect(restored[weeklyGoal: .codex] == saved)
+        report.windows[0].resetsAt = reset + day
+        restored.reconcileGoal(for: .codex, report: report, now: now + day)
+        #expect(!restored[weeklyGoal: .codex].isEnabled)
+        restored[weeklyGoal: .codex] = saved
+        report.windows[0].resetsAt = reset + 7 * day
+        restored.reconcileGoal(for: .codex, report: report, now: reset)
+        #expect(!restored[weeklyGoal: .codex].isEnabled)
     }
 
     @MainActor
     @Test func theHintIncludesTheGapAndTimeRemaining() throws {
         let third = try pace(30, after: 2.5)
         let zh = UsageFormat.paceHelp(third, language: .simplifiedChinese)
-        #expect(zh.contains("今日目标 48%"))
+        #expect(zh.contains("前用到 48%"))
         #expect(zh.contains("还差 50%"))
         #expect(zh.contains("2 天 12 小时"))
         let en = UsageFormat.paceHelp(third, language: .english)

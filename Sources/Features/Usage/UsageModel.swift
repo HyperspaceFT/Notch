@@ -50,6 +50,12 @@ public final class UsageModel {
         return statuses[provider] ?? UsageStatus()
     }
 
+    /// Only a live report can supply the baseline for a saved goal.
+    package func weeklyWindow(for provider: UsageProvider, now: Date) -> UsageWindow? {
+        guard let status = statuses[provider], status.state == .ok else { return nil }
+        return status.report?.windows.first { WeeklyUsageGoal.accepts($0, at: now) }
+    }
+
     public func isRefreshing(_ provider: UsageProvider) -> Bool {
         sample == nil && refreshing.contains(provider)
     }
@@ -107,6 +113,8 @@ public final class UsageModel {
         if provider == .claude {
             claudeOrganization.organization = nil
         }
+        // Another account can have the same weekly reset but a different baseline.
+        if settings[weeklyGoal: provider].isEnabled { settings[weeklyGoal: provider].isEnabled = false }
         statuses[provider] = UsageStatus(state: .signedOut, report: nil, checkedAt: Date())
         let id = signOutIDs[provider, default: 0] + 1
         signOutIDs[provider] = id
@@ -185,11 +193,13 @@ public final class UsageModel {
         tasks[provider] = nil
         refreshing.remove(provider)
         // The previous report stays on screen beside the failure.
+        let now = Date()
         var status = statuses[provider] ?? UsageStatus()
         switch result {
         case .success(let report):
             status.state = .ok
             status.report = report
+            settings.reconcileGoal(for: provider, report: report, now: now)
         case .failure(.cancelled):
             // Not a failure: the previous status and its time stay.
             return
@@ -200,7 +210,7 @@ public final class UsageModel {
         case .failure(.failed(let failure)):
             status.state = .failed(failure)
         }
-        status.checkedAt = Date()
+        status.checkedAt = now
         statuses[provider] = status
     }
 }

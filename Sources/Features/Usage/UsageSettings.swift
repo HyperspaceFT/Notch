@@ -1,17 +1,76 @@
 import Foundation
 import Observation
 
-/// A cumulative target for the first days of each provider's weekly window.
+/// A one-time plan for the current weekly window. Refreshes must not move
+/// either endpoint or replace the usage that was already spent at setup.
 package struct WeeklyUsageGoal: Codable, Equatable, Sendable {
-    package static let daysRange = 1...7
     package static let percentRange = 1...100
+    static let week: TimeInterval = 7 * 86400
+
+    struct Anchor: Codable, Equatable, Sendable {
+        let start: Date
+        let used: Double
+        let deadline: Date
+        let reset: Date
+
+        func matches(_ reportedReset: Date) -> Bool {
+            abs(reportedReset.timeIntervalSince(reset)) <= 60
+        }
+    }
 
     package var isEnabled = false
-    package var days = 5
     package var percent = 100
+    /// Older builds saved only a count of days. Convert it once, when a real
+    /// weekly report can supply the missing starting percentage.
+    private(set) var days: Int?
+    private(set) var anchor: Anchor?
+    package var deadline: Date? { anchor?.deadline }
 
     var isValid: Bool {
-        Self.daysRange.contains(days) && Self.percentRange.contains(percent)
+        guard Self.percentRange.contains(percent) else { return false }
+        if let days { return (1...7).contains(days) && anchor == nil }
+        guard let anchor else { return !isEnabled }
+        return anchor.used.isFinite && anchor.used >= 0 && anchor.start < anchor.deadline
+            && anchor.deadline <= anchor.reset && anchor.reset.timeIntervalSince(anchor.start) <= Self.week
+    }
+
+    static func accepts(_ window: UsageWindow, at now: Date) -> Bool {
+        guard window.duration == week, let reset = window.resetsAt else { return false }
+        return window.percent.isFinite && window.percent >= 0 && reset > now && reset.timeIntervalSince(now) <= week
+    }
+
+    /// Enumerate actual local hour boundaries, including both occurrences of
+    /// an hour when the clocks go back. Never offer time after the real reset.
+    package static func hours(for window: UsageWindow, now: Date, calendar: Calendar = .current) -> [Date] {
+        guard accepts(window, at: now), let reset = window.resetsAt else { return [] }
+        var result: [Date] = []
+        var cursor = now
+        while let next = calendar.dateInterval(of: .hour, for: cursor)?.end, next > cursor, next <= reset {
+            result.append(next)
+            cursor = next
+        }
+        return result
+    }
+
+    package mutating func schedule(
+        with window: UsageWindow, now: Date, deadline: Date? = nil, calendar: Calendar = .current
+    ) {
+        guard let reset = window.resetsAt, Self.accepts(window, at: now) else { return }
+        if isEnabled, let anchor, anchor.matches(reset), anchor.deadline == deadline { return }
+        let chosen: Date
+        if let deadline {
+            guard deadline > now, deadline <= reset,
+                  calendar.dateInterval(of: .hour, for: deadline)?.start == deadline else { return }
+            chosen = deadline
+        } else {
+            let hours = Self.hours(for: window, now: now, calendar: calendar)
+            let preferred = now.addingTimeInterval(Double(days ?? 2) * 86400)
+            guard let next = hours.first(where: { $0 >= preferred }) ?? hours.last else { return }
+            chosen = next
+        }
+        isEnabled = true
+        days = nil
+        anchor = Anchor(start: now, used: window.percent, deadline: chosen, reset: reset)
     }
 }
 
@@ -55,6 +114,25 @@ public final class UsageSettings {
                   let data = try? JSONEncoder().encode(newValue) else { return }
             goals[provider] = newValue
             defaults.set(data, forKey: Self.goalKey(provider))
+        }
+    }
+
+    /// Called only for successful live reads, never for a debug sample or a
+    /// cached failure. A new week cannot inherit last week's deadline.
+    func reconcileGoal(for provider: UsageProvider, report: UsageReport, now: Date) {
+        var goal = self[weeklyGoal: provider]
+        guard goal.isEnabled else { return }
+        let windows = report.windows.filter { WeeklyUsageGoal.accepts($0, at: now) }
+        if let anchor = goal.anchor {
+            let resets = windows.compactMap(\.resetsAt)
+            if now >= anchor.reset || (!resets.isEmpty && !resets.contains(where: anchor.matches)) {
+                goal.isEnabled = false
+                self[weeklyGoal: provider] = goal
+            }
+        } else if let window = windows.first {
+            goal.schedule(with: window, now: now)
+            if goal.anchor == nil { goal.isEnabled = false }
+            self[weeklyGoal: provider] = goal
         }
     }
 
