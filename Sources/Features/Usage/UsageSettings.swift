@@ -39,6 +39,26 @@ package struct WeeklyUsageGoal: Codable, Equatable, Sendable {
         return window.percent.isFinite && window.percent >= 0 && reset > now && reset.timeIntervalSince(now) <= week
     }
 
+    /// Use the same local clock in the picker and the usage hints. During a
+    /// fall-back, distinguish the two instants that share a wall-clock time.
+    package static func localTime(_ date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        let hour = parts.hour ?? 0
+        let minute = parts.minute ?? 0
+        let label = String(format: "%02d:%02d", hour, minute)
+        guard let day = calendar.dateInterval(of: .day, for: date), day.duration > 86400,
+              let first = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date,
+                                        matchingPolicy: .strict, repeatedTimePolicy: .first),
+              let last = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date,
+                                       matchingPolicy: .strict, repeatedTimePolicy: .last),
+              first != last else { return label }
+        let offset = calendar.timeZone.secondsFromGMT(for: date) / 60
+        let sign = offset < 0 ? "−" : "+"
+        let minutes = abs(offset) % 60
+        let suffix = minutes == 0 ? "" : String(format: ":%02d", minutes)
+        return "\(label) UTC\(sign)\(abs(offset) / 60)\(suffix)"
+    }
+
     /// Enumerate actual local hour boundaries, including both occurrences of
     /// an hour when the clocks go back. Never offer time after the real reset.
     package static func hours(for window: UsageWindow, now: Date, calendar: Calendar = .current) -> [Date] {

@@ -147,12 +147,35 @@ struct WeeklyUsageGoalTests {
             let window = UsageWindow(duration: 7 * day, percent: 10, resetsAt: now + 4 * 3600)
             let hours = WeeklyUsageGoal.hours(for: window, now: now, calendar: calendar)
             #expect(hours.map { calendar.component(.hour, from: $0) } == expected)
+            let labels = hours.map { WeeklyUsageGoal.localTime($0, calendar: calendar) }
+            if month == 11 {
+                #expect(labels == ["01:00 UTC−4", "01:00 UTC−5", "02:00", "03:00"])
+            } else {
+                #expect(labels == ["01:00", "03:00", "04:00", "05:00"])
+            }
             for date in hours {
                 var goal = WeeklyUsageGoal()
                 goal.schedule(with: window, now: now, deadline: date, calendar: calendar)
                 #expect(goal.deadline == date)
             }
         }
+    }
+
+    @MainActor
+    @Test func localHourInputAndHintsShareTheZoneWithoutMovingTheDeadline() throws {
+        var local = utc
+        local.timeZone = try #require(TimeZone(identifier: "Asia/Kathmandu"))
+        let now = try #require(utc.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 18)))
+        let window = UsageWindow(duration: 7 * day, percent: 40, resetsAt: now + 3 * day)
+        let next = try #require(WeeklyUsageGoal.hours(for: window, now: now, calendar: local).first)
+        #expect(next == now + 15 * 60)
+        #expect(WeeklyUsageGoal.localTime(next, calendar: local) == "00:00")
+        var goal = WeeklyUsageGoal()
+        goal.schedule(with: window, now: now, deadline: next, calendar: local)
+        #expect(goal.deadline == next)
+        let pace = try #require(UsagePace(window: window, now: now, calendar: local, weeklyGoal: goal))
+        #expect(UsageFormat.paceLabel(pace, language: .english, calendar: local).contains("12/17 00:00"))
+        #expect(UsageFormat.paceLabel(pace, language: .english, calendar: utc).contains("12/16 18:15"))
     }
 
     @Test func disabledInvalidAndNonWeeklyPlansKeepTheirOriginalPace() {

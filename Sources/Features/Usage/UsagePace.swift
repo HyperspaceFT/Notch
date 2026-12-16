@@ -137,8 +137,9 @@ extension UsageFormat {
     }
 
     private static func goalDate(_ date: Date, calendar: Calendar) -> String {
-        let parts = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
-        return String(format: "%d/%d %02d:%02d", parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0)
+        let parts = calendar.dateComponents([.month, .day], from: date)
+        let time = WeeklyUsageGoal.localTime(date, calendar: calendar)
+        return "\(parts.month ?? 0)/\(parts.day ?? 0) \(time)"
     }
 
     static func paceHelp(

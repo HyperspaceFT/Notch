@@ -1,7 +1,14 @@
 import AppKit
 import NotchKit
+import Observation
 import SwiftUI
 import UsageFeature
+
+@MainActor
+@Observable
+private final class UsageHourPicker {
+    var provider: UsageProvider?
+}
 
 /// The Usage pane: per provider a switch for showing it in the Usage tab and
 /// Home module, how its last read went, and its sign-in.
@@ -10,6 +17,24 @@ struct UsageSettingsView: View {
     let model: UsageModel
     /// Opens (or brings forward) the provider's sign-in window.
     let openSignIn: @MainActor (UsageProvider) -> Void
+    @Environment(\.timeZone) private var timeZone
+    private let hourPicker = UsageHourPicker()
+
+    private var localCalendar: Calendar {
+        var calendar = Calendar.current
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    private var dayStyle: Date.FormatStyle {
+        let locale = Locale(identifier: Localization.shared.language == .english ? "en_US" : "zh_CN")
+        return Date.FormatStyle(locale: locale, calendar: localCalendar, timeZone: timeZone)
+            .weekday(.abbreviated).month(.abbreviated).day()
+    }
+
+    private func localDateTime(_ date: Date) -> String {
+        "\(date.formatted(dayStyle)) \(WeeklyUsageGoal.localTime(date, calendar: localCalendar))"
+    }
 
     var body: some View {
         Form {
@@ -87,7 +112,7 @@ struct UsageSettingsView: View {
         let window = model.weeklyWindow(for: provider, now: now)
         let refreshing = model.isRefreshing(provider)
         let canSchedule = window?.resetsAt.map { reset in
-            (Calendar.current.dateInterval(of: .hour, for: now)?.end ?? .distantFuture) <= reset
+            (localCalendar.dateInterval(of: .hour, for: now)?.end ?? .distantFuture) <= reset
         } ?? false
         Toggle(localized(en: "Weekly usage goal", zh: "每周用量目标"), isOn: Binding(
             get: { settings[weeklyGoal: provider].isEnabled },
@@ -107,7 +132,7 @@ struct UsageSettingsView: View {
                     .disabled(refreshing)
             } else {
                 LabeledContent(localized(en: "Goal deadline", zh: "目标截止时间")) {
-                    Text(deadline.formatted(date: .abbreviated, time: .shortened))
+                    Text(localDateTime(deadline))
                 }
             }
             HStack {
@@ -124,7 +149,7 @@ struct UsageSettingsView: View {
                     .frame(width: 44, alignment: .trailing)
             }
             if let reset = window?.resetsAt {
-                let date = reset.formatted(date: .abbreviated, time: .shortened)
+                let date = localDateTime(reset)
                 Text(localized(
                     en: "The goal starts from your current usage. Your provider still resets the limit on \(date).",
                     zh: "从设置时的已用量开始计算。服务商仍会在 \(date) 重置周额度。"
@@ -146,48 +171,104 @@ struct UsageSettingsView: View {
         let now = Date()
         guard !model.isRefreshing(provider), let window = model.weeklyWindow(for: provider, now: now) else { return }
         var goal = settings[weeklyGoal: provider]
-        goal.schedule(with: window, now: now, deadline: deadline)
+        goal.schedule(with: window, now: now, deadline: deadline, calendar: localCalendar)
         settings[weeklyGoal: provider] = goal
     }
 
     private func deadlineControls(
         _ provider: UsageProvider, window: UsageWindow, deadline: Date, now: Date
     ) -> some View {
-        let calendar = Calendar.current
-        let timeStyle = Date.FormatStyle.dateTime.hour().minute().timeZone().locale(Locale(identifier: "en_GB"))
+        let calendar = localCalendar
         let hours = WeeklyUsageGoal.hours(for: window, now: now, calendar: calendar)
         let days = Dictionary(grouping: hours) { calendar.startOfDay(for: $0) }
         let selectedDay = calendar.startOfDay(for: deadline)
         let times = days[selectedDay] ?? []
+        let isPresented = Binding(
+            get: { hourPicker.provider == provider },
+            set: { shown in
+                if shown { hourPicker.provider = provider }
+                else if hourPicker.provider == provider { hourPicker.provider = nil }
+            }
+        )
         return LabeledContent(localized(en: "Goal deadline", zh: "目标截止时间")) {
             HStack {
                 Menu {
                     ForEach(days.keys.sorted(), id: \.self) { day in
-                        Button(day.formatted(.dateTime.weekday().month().day())) {
+                        Button(day.formatted(dayStyle)) {
                             guard let options = days[day], let first = options.first else { return }
+                            if day == selectedDay, options.contains(deadline) { return }
                             let hour = calendar.component(.hour, from: deadline)
                             let match = options.first { calendar.component(.hour, from: $0) == hour }
                             setDeadline(match ?? first, for: provider)
                         }
                     }
                 } label: {
-                    Text(deadline.formatted(.dateTime.weekday().month().day()))
+                    Text(deadline.formatted(dayStyle))
                 }
                 .disabled(days.isEmpty)
-                Menu {
-                    ForEach(times, id: \.self) { date in
-                        Button(date.formatted(timeStyle)) {
-                            setDeadline(date, for: provider)
-                        }
-                    }
+                Button {
+                    isPresented.wrappedValue = true
                 } label: {
-                    Text(deadline.formatted(timeStyle))
+                    HStack(spacing: 5) {
+                        Text(WeeklyUsageGoal.localTime(deadline, calendar: calendar))
+                        Image(systemName: hourPicker.provider == provider ? "chevron.up" : "chevron.down")
+                            .font(.caption2)
+                    }
                 }
                 .disabled(times.isEmpty)
+                .accessibilityLabel(localized(en: "Local deadline time", zh: "本地截止时间"))
+                .accessibilityValue(WeeklyUsageGoal.localTime(deadline, calendar: calendar))
+                .popover(isPresented: isPresented) {
+                    hourGrid(times, deadline: deadline, calendar: calendar) { date in
+                        isPresented.wrappedValue = false
+                        setDeadline(date, for: provider)
+                    }
+                }
             }
             .fixedSize()
             .monospacedDigit()
         }
+    }
+
+    private func hourGrid(
+        _ times: [Date], deadline: Date, calendar: Calendar, select: @escaping (Date) -> Void
+    ) -> some View {
+        let columns = 4
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(localized(en: "Local time", zh: "本地时间")).fontWeight(.medium)
+                Spacer()
+                Text(calendar.timeZone.identifier)
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption)
+            Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+                ForEach(0..<((times.count + columns - 1) / columns), id: \.self) { row in
+                    GridRow {
+                        ForEach(times.dropFirst(row * columns).prefix(columns), id: \.self) { date in
+                            let selected = date == deadline
+                            Button {
+                                select(date)
+                            } label: {
+                                Text(WeeklyUsageGoal.localTime(date, calendar: calendar))
+                                    .monospacedDigit()
+                                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                                    .multilineTextAlignment(.center)
+                                    .minimumScaleFactor(0.8)
+                                    .frame(width: 56, height: 30)
+                                    .foregroundStyle(selected ? Color.white : .primary)
+                                    .background(selected ? Color.accentColor : .primary.opacity(0.06),
+                                                in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .fixedSize()
     }
 
     private func shownBinding(_ provider: UsageProvider) -> Binding<Bool> {
