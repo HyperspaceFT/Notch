@@ -37,6 +37,9 @@ struct UsageSettingsView: View {
                 }
             }
             .toggleStyle(.switch)
+            if settings.isShown(provider) {
+                weeklyGoalControls(provider)
+            }
             HStack {
                 Spacer()
                 if provider.usesWebSignIn {
@@ -70,6 +73,43 @@ struct UsageSettingsView: View {
             Section {
                 content
             }
+        }
+    }
+
+    @ViewBuilder
+    private func weeklyGoalControls(_ provider: UsageProvider) -> some View {
+        let goal = Binding(
+            get: { settings[weeklyGoal: provider] },
+            set: { settings[weeklyGoal: provider] = $0 }
+        )
+        Toggle(localized(en: "Weekly usage goal", zh: "每周用量目标"), isOn: goal.isEnabled)
+            .toggleStyle(.switch)
+        if goal.wrappedValue.isEnabled {
+            let days = goal.wrappedValue.days
+            Stepper(value: goal.days, in: WeeklyUsageGoal.daysRange) {
+                Text(days == 1
+                    ? localized(en: "Within 1 day of reset", zh: "每周重置后 1 天内")
+                    : localized(en: "Within \(days) days of reset", zh: "每周重置后 \(days) 天内"))
+                    .monospacedDigit()
+            }
+            HStack {
+                let range = WeeklyUsageGoal.percentRange
+                Slider(value: Binding(
+                    get: { Double(goal.wrappedValue.percent) },
+                    set: { goal.percent.wrappedValue = Int($0.rounded()) }
+                ), in: Double(range.lowerBound)...Double(range.upperBound), step: 1) {
+                    Text(localized(en: "Use", zh: "累计用到"))
+                }
+                Text("\(goal.wrappedValue.percent)%")
+                    .monospacedDigit()
+                    .frame(width: 44, alignment: .trailing)
+            }
+            Text(localized(
+                en: "The weekly bar shows today's target. Yellow means you're behind or in the last 24 hours with usage left to reach your goal.",
+                zh: "周用量条显示今日累计目标。进度落后，或距截止不足一天仍未达标时，标线变黄。"
+            ))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         }
     }
 

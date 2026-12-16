@@ -210,7 +210,10 @@ private struct UsageHoverBubble: View {
                             bubble(
                                 title,
                                 detail: UsageFormat.resetText(reset, now: context.date),
-                                pace: UsagePace(window: window, now: context.date)
+                                pace: UsagePace(
+                                    window: window, now: context.date,
+                                    weeklyGoal: model.settings[weeklyGoal: target.provider]
+                                )
                             )
                         }
                     } else {
@@ -246,8 +249,15 @@ private struct UsageHoverBubble: View {
                 Text(UsageFormat.paceLabel(pace))
                     .font(.system(size: 10, weight: .medium))
                     .monospacedDigit()
-                    .foregroundStyle(pace.isOver ? .yellow : NotchTheme.primaryText)
-                if pace.isOver {
+                    .foregroundStyle(pace.markerColor)
+                if let goal = pace.goal {
+                    if let detail = UsageFormat.goalDetail(goal) {
+                        Text(detail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(pace.markerColor)
+                            .monospacedDigit()
+                    }
+                } else if pace.isOver {
                     Text(localized(en: "Over pace", zh: "已超建议线"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.yellow)
@@ -289,6 +299,7 @@ private struct ProviderGroup: View {
                     ForEach(report.windows.indices, id: \.self) { index in
                         WindowColumn(
                             window: report.windows[index],
+                            weeklyGoal: model.settings[weeklyGoal: provider],
                             provider: provider,
                             layout: layout,
                             target: UsageHoverTarget(provider: provider, window: index),
@@ -333,6 +344,7 @@ private struct ProviderGroup: View {
 /// (`UsageModuleLayout`), and a bar filled from the bottom.
 private struct WindowColumn: View {
     let window: UsageWindow
+    let weeklyGoal: WeeklyUsageGoal
     let provider: UsageProvider
     let layout: UsageModuleLayout
     let target: UsageHoverTarget
@@ -351,7 +363,7 @@ private struct WindowColumn: View {
                     .minimumScaleFactor(0.5)
                     .frame(width: width)
             }
-            TimedUsageBar(window: window, provider: provider)
+            TimedUsageBar(window: window, weeklyGoal: weeklyGoal, provider: provider)
                 .frame(width: width)
                 .frame(maxHeight: .infinity)
             if layout.showsIcons {
@@ -369,24 +381,27 @@ private struct WindowColumn: View {
     }
 }
 
-/// Keep the clock out of the card layout. A bar only ticks at its own
-/// hour/day boundaries and reset, and stops ticking when Home is hidden.
+/// Keep the clock out of the card layout. A bar only ticks at pace, reminder
+/// and reset boundaries, and stops ticking when Home is hidden.
 private struct TimedUsageBar: View {
     let window: UsageWindow
+    let weeklyGoal: WeeklyUsageGoal
     let provider: UsageProvider
     @Environment(\.notchContentIsVisible) private var isVisible
 
     private struct Schedule: TimelineSchedule {
         let window: UsageWindow
+        let weeklyGoal: WeeklyUsageGoal
 
         func entries(from startDate: Date, mode: Mode) -> UnfoldFirstSequence<Date> {
-            UsagePace.dates(for: window, from: startDate)
+            UsagePace.dates(for: window, from: startDate, weeklyGoal: weeklyGoal)
         }
     }
 
     var body: some View {
-        TimelineView(NotchTimelineSchedule(Schedule(window: window), paused: !isVisible)) { context in
-            let pace = UsagePace(window: window, now: context.date)
+        let schedule = Schedule(window: window, weeklyGoal: weeklyGoal)
+        TimelineView(NotchTimelineSchedule(schedule, paused: !isVisible)) { context in
+            let pace = UsagePace(window: window, now: context.date, weeklyGoal: weeklyGoal)
             VerticalUsageBar(percent: window.percent, provider: provider, pace: pace)
                 .accessibilityValue(pace.map { UsageFormat.paceHelp($0) } ?? "")
         }

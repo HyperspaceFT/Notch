@@ -98,13 +98,19 @@ private struct UsageProviderCard: View {
         if sideBySide {
             HStack(alignment: .top, spacing: 14) {
                 ForEach(report.windows.indices, id: \.self) { index in
-                    UsageWindowView(window: report.windows[index], provider: provider, now: now)
+                    UsageWindowView(
+                        window: report.windows[index], provider: provider, now: now,
+                        weeklyGoal: model.settings[weeklyGoal: provider]
+                    )
                 }
             }
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(report.windows.indices, id: \.self) { index in
-                    UsageWindowView(window: report.windows[index], provider: provider, now: now)
+                    UsageWindowView(
+                        window: report.windows[index], provider: provider, now: now,
+                        weeklyGoal: model.settings[weeklyGoal: provider]
+                    )
                 }
             }
         }
@@ -163,9 +169,10 @@ private struct UsageWindowView: View {
     let window: UsageWindow
     let provider: UsageProvider
     let now: Date
+    let weeklyGoal: WeeklyUsageGoal
 
     var body: some View {
-        let pace = UsagePace(window: window, now: now)
+        let pace = UsagePace(window: window, now: now, weeklyGoal: weeklyGoal)
         let help = pace.map { UsageFormat.paceHelp($0) } ?? UsageFormat.limitName(window.duration)
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .center, spacing: 4) {
@@ -183,11 +190,16 @@ private struct UsageWindowView: View {
                         Color.clear.frame(width: 0, height: 0)
                     }
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(pace.isOver ? .yellow : NotchTheme.secondaryText)
-                    if pace.isOver {
+                    .foregroundStyle(pace.goal == nil && !pace.isOver ? NotchTheme.secondaryText : pace.markerColor)
+                    if pace.needsAttention {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 10))
                             .foregroundStyle(.yellow)
+                            .accessibilityLabel(help)
+                    } else if pace.goal?.state == .reached {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.green)
                             .accessibilityLabel(help)
                     }
                 }

@@ -16,6 +16,11 @@ extension UsageLevel {
 }
 
 extension UsagePace {
+    var markerColor: Color {
+        if goal?.state == .reached { return .green }
+        return needsAttention ? .yellow : .white
+    }
+
     /// Keep the entire marker visible even at the very start or end of the bar.
     func markerRect(in size: CGSize, verticalBar: Bool) -> CGRect {
         guard size.width > 0, size.height > 0 else { return .zero }
@@ -34,7 +39,7 @@ extension UsagePace {
         guard !rect.isEmpty else { return }
         let tick = Capsule().path(in: rect)
         context.stroke(tick, with: .color(.black.opacity(0.75)), lineWidth: 2)
-        context.fill(tick, with: .color(isOver ? .yellow : .white))
+        context.fill(tick, with: .color(markerColor))
     }
 }
 
