@@ -1,6 +1,29 @@
 import Foundation
 import NotchKit
 
+/// Only two daily readings are needed: today's starting point and the one
+/// used to work out yesterday's target. No per-refresh usage history.
+struct WeeklyOpening: Codable, Equatable, Sendable {
+    struct Reading: Codable, Equatable, Sendable {
+        let start: Date
+        let used: Double
+
+        func target(by end: Date, deadline: Date, total: Double) -> Double {
+            guard end < deadline, start < deadline else { return total }
+            let fraction = max(0, end.timeIntervalSince(start)) / deadline.timeIntervalSince(start)
+            return used + (total - used) * fraction
+        }
+    }
+
+    let reset: Date
+    let current: Reading
+    let previous: Reading?
+
+    func matches(_ date: Date) -> Bool {
+        abs(reset.timeIntervalSince(date)) <= 60
+    }
+}
+
 /// The cumulative share of a limit that an even pace would use by the end of
 /// this local day or hour. A partial first or last period gets only its share.
 /// A custom weekly goal uses its own deadline and stops at the goal once reached.
@@ -51,6 +74,10 @@ struct UsagePace: Equatable, Sendable {
         }
         guard let interval = calendar.dateInterval(of: period == .day ? .day : .hour, for: now),
               interval.end > now else { return nil }
+        // A visible timeline can cross midnight before the next network read.
+        // Until then the most recent report supplies the provisional opening.
+        let opening = window.weeklyOpening.flatMap { $0.matches(reset) ? $0 : nil }
+        let today = opening.flatMap { $0.current.start == interval.start ? $0.current : nil }
         let end = min(interval.end, reset)
         if period == .day, let plan = weeklyGoal, plan.isEnabled, plan.isValid,
            let anchor = plan.anchor, now >= anchor.start, now < anchor.reset,
@@ -58,18 +85,14 @@ struct UsagePace: Equatable, Sendable {
             // A provider may round a relative reset by a few seconds. Keep the
             // saved timestamps fixed and never apply them to another cycle.
             let deadline = anchor.deadline
-            let span = deadline.timeIntervalSince(anchor.start)
             let reminder = deadline.addingTimeInterval(-86400)
             let total = Double(plan.percent)
-            // Each milestone is one day from setup, capped at the chosen hour.
-            // Starting at 40% with 48h to reach 100% gives 70% for the first 24h.
-            let daysElapsed = floor(now.timeIntervalSince(anchor.start) / 86400)
-            let previous = anchor.start.addingTimeInterval(daysElapsed * 86400)
-            let milestone = min(previous.addingTimeInterval(86400), deadline)
-            func expected(by date: Date) -> Double {
-                let fraction = min(max(date.timeIntervalSince(anchor.start) / span, 0), 1)
-                return anchor.used + (total - anchor.used) * fraction
-            }
+            let milestone = min(interval.end, deadline)
+            let setup = WeeklyOpening.Reading(start: anchor.start, used: anchor.used)
+            let base = anchor.start >= interval.start ? setup
+                : today ?? WeeklyOpening.Reading(start: interval.start, used: window.percent)
+            let prior = today == nil ? opening?.current : opening?.previous
+            let previous = prior.flatMap { $0.start > anchor.start && $0.start < interval.start ? $0 : nil } ?? setup
             let state: GoalProgress.State
             if window.percent >= total {
                 state = .reached
@@ -77,8 +100,8 @@ struct UsagePace: Equatable, Sendable {
                 state = .overdue
             } else if now >= reminder {
                 state = .dueSoon
-            } else if window.percent < expected(by: previous) {
-                // Give the user the whole interval to meet the next target.
+            } else if window.percent < previous.target(by: interval.start, deadline: deadline, total: total) {
+                // Give the user the whole local day to meet the next target.
                 state = .behind
             } else {
                 state = .onTrack
@@ -87,7 +110,7 @@ struct UsagePace: Equatable, Sendable {
                 percent: plan.percent, gap: max(0, total - window.percent),
                 timeLeft: deadline.timeIntervalSince(now), milestone: milestone, deadline: deadline, state: state
             )
-            target = state == .reached ? total : expected(by: milestone)
+            target = state == .reached ? total : base.target(by: milestone, deadline: deadline, total: total)
             switch state {
             case .reached, .overdue: validUntil = min(reset, anchor.reset)
             case .dueSoon: validUntil = min(milestone, reset)
@@ -96,8 +119,18 @@ struct UsagePace: Equatable, Sendable {
         } else {
             goal = nil
             validUntil = end
-            let elapsed = duration - reset.timeIntervalSince(end)
-            target = 100 * elapsed / duration
+            // Keep the same estimate when a relative reset drifts by seconds.
+            // The real reset still controls when this report expires.
+            let forecastReset = opening?.reset ?? reset
+            let start = forecastReset.addingTimeInterval(-duration)
+            if period == .day, start < interval.start {
+                let base = today ?? WeeklyOpening.Reading(start: interval.start, used: window.percent)
+                target = min(100, base.target(by: interval.end, deadline: forecastReset, total: 100))
+            } else {
+                // A session or the first partial day starts at zero on reset.
+                let elapsed = duration - max(0, forecastReset.timeIntervalSince(interval.end))
+                target = 100 * elapsed / duration
+            }
         }
         isOver = window.percent > target
     }

@@ -21,6 +21,8 @@ public struct UsageWindow: Equatable, Sendable {
     /// Percent used, at least 0; may exceed 100.
     public var percent: Double
     public var resetsAt: Date?
+    /// Local pacing state added to live weekly reports before the views see them.
+    var weeklyOpening: WeeklyOpening?
     /// Parts of the limit with their own allowance, such as one model's weekly
     /// limit or one product's share of the pool.
     public var scoped: [UsageScope]

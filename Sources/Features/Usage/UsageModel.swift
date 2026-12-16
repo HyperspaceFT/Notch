@@ -115,6 +115,7 @@ public final class UsageModel {
         }
         // Another account can have the same weekly reset but a different baseline.
         if settings[weeklyGoal: provider].isEnabled { settings[weeklyGoal: provider].isEnabled = false }
+        settings.clearWeeklyOpening(for: provider)
         statuses[provider] = UsageStatus(state: .signedOut, report: nil, checkedAt: Date())
         let id = signOutIDs[provider, default: 0] + 1
         signOutIDs[provider] = id
@@ -196,7 +197,8 @@ public final class UsageModel {
         let now = Date()
         var status = statuses[provider] ?? UsageStatus()
         switch result {
-        case .success(let report):
+        case .success(var report):
+            settings.recordWeeklyOpening(in: &report, for: provider, now: now, prior: status)
             status.state = .ok
             status.report = report
             settings.reconcileGoal(for: provider, report: report, now: now)

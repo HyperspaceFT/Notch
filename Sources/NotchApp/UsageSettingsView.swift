@@ -151,8 +151,8 @@ struct UsageSettingsView: View {
             if let reset = window?.resetsAt {
                 let date = localDateTime(reset)
                 Text(localized(
-                    en: "The goal starts from your current usage. Your provider still resets the limit on \(date).",
-                    zh: "从设置时的已用量开始计算。服务商仍会在 \(date) 重置周额度。"
+                    en: "The goal starts from your current usage. At local midnight, the daily target adjusts to the quota left. Your weekly limit resets on \(date).",
+                    zh: "从设置时的已用量起算，每天本地零点按剩余额度调整当天目标。周额度将在 \(date) 重置。"
                 ))
                 .font(.footnote)
                 .foregroundStyle(.secondary)

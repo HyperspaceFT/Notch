@@ -13,7 +13,7 @@ struct UsagePaceTests {
         return calendar
     }()
 
-    @Test func weeklyPaceChangesOnlyAtMidnightAndIgnoresSpending() throws {
+    @Test func weeklyPaceAppliesTodaysSpendingOnlyAfterMidnight() throws {
         var window = UsageWindow(duration: 7 * day, percent: 0, resetsAt: midnight + 7 * day)
         let start = try #require(UsagePace(window: window, now: midnight, calendar: utc))
         #expect(start.target == 100.0 / 7)
@@ -24,7 +24,8 @@ struct UsagePaceTests {
         #expect(late.target == start.target)
         #expect(late.isOver)
         let tomorrow = try #require(UsagePace(window: window, now: midnight + day, calendar: utc))
-        #expect(tomorrow.target == 200.0 / 7)
+        // Six days and 75% remain. The 25% already spent stays in the total.
+        #expect(tomorrow.target == 37.5)
         #expect(!tomorrow.isOver)
         let dates = Array(UsagePace.dates(for: window, from: midnight, calendar: utc))
         #expect(dates == (0...7).map { midnight + Double($0) * day })

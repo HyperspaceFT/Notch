@@ -19,8 +19,14 @@ struct WeeklyUsageGoalTests {
         return calendar
     }()
 
-    private func pace(_ percent: Double, after days: Double) throws -> UsagePace {
-        let window = UsageWindow(duration: 7 * day, percent: percent, resetsAt: start + 7 * day)
+    private func pace(_ percent: Double, after days: Double, opening: Double? = nil) throws -> UsagePace {
+        var window = UsageWindow(duration: 7 * day, percent: percent, resetsAt: start + 7 * day)
+        if let opening {
+            window.weeklyOpening = WeeklyOpening(
+                reset: start + 7 * day,
+                current: .init(start: start + floor(days) * day, used: opening), previous: nil
+            )
+        }
         return try #require(UsagePace(window: window, now: start + days * day, calendar: utc, weeklyGoal: plan))
     }
 
@@ -37,7 +43,7 @@ struct WeeklyUsageGoalTests {
         let behind = try pace(31.5, after: 2.5)
         #expect(behind.goal?.state == .behind)
         #expect(behind.needsAttention)
-        let ahead = try pace(60, after: 2.5)
+        let ahead = try pace(60, after: 2.5, opening: 32)
         #expect(ahead.target == 48)
         #expect(!ahead.needsAttention)
     }
@@ -62,7 +68,7 @@ struct WeeklyUsageGoalTests {
         #expect(!over.needsAttention)
     }
 
-    @Test func fortyPercentWithTwoDaysLeftGivesSeventyForTheFirstDay() throws {
+    @Test func middaySetupProratesUntilMidnightAndKeepsTheDeadline() throws {
         let setup = start + 3.5 * day
         let deadline = setup + 2 * day
         let reset = start + 7 * day
@@ -70,18 +76,22 @@ struct WeeklyUsageGoalTests {
         var goal = WeeklyUsageGoal()
         goal.schedule(with: window, now: setup, deadline: deadline, calendar: utc)
         let first = try #require(UsagePace(window: window, now: setup, calendar: utc, weeklyGoal: goal))
-        #expect(first.target == 70)
-        #expect(first.goal?.milestone == setup + day)
+        // Noon to midnight is one quarter of the 48h left to spend 60%.
+        #expect(first.target == 55)
+        #expect(first.goal?.milestone == start + 4 * day)
         #expect(first.goal?.timeLeft == 2 * day)
         window.percent = 60
-        let later = try #require(UsagePace(window: window, now: setup + 0.9 * day, calendar: utc, weeklyGoal: goal))
-        #expect(later.target == 70)
+        let later = try #require(UsagePace(window: window, now: start + 4 * day - 1, calendar: utc, weeklyGoal: goal))
+        #expect(later.target == 55)
         #expect(later.goal?.gap == 40)
         let second = try #require(UsagePace(window: window, now: setup + day, calendar: utc, weeklyGoal: goal))
-        #expect(second.target == 100)
+        #expect(abs(second.target - (60 + 40 * 24.0 / 36)) < 0.0001)
         #expect(second.goal?.state == .dueSoon)
+        let last = try #require(UsagePace(window: window, now: start + 5 * day, calendar: utc, weeklyGoal: goal))
+        #expect(last.target == 100)
+        #expect(last.goal?.milestone == deadline)
         let dates = Array(UsagePace.dates(for: window, from: setup, calendar: utc, weeklyGoal: goal))
-        #expect(dates == [setup, setup + day, deadline, reset])
+        #expect(dates == [setup, start + 4 * day, setup + day, start + 5 * day, deadline, reset])
         #expect(UsagePace(window: window, now: reset, calendar: utc, weeklyGoal: goal) == nil)
         window.resetsAt = reset + 7 * day
         let next = try #require(UsagePace(window: window, now: reset, calendar: utc, weeklyGoal: goal))
@@ -92,12 +102,12 @@ struct WeeklyUsageGoalTests {
     @MainActor
     @Test func aMinuteTickBeforeSetupAndPercentEditsKeepTheFixedAnchor() throws {
         let setup = start + 14 * 3600 + 37
-        let deadline = start + 2 * day
+        let deadline = start + 2 * day + 14 * 3600
         var window = UsageWindow(duration: 7 * day, percent: 40, resetsAt: start + 7 * day)
         var goal = WeeklyUsageGoal()
         goal.schedule(with: window, now: setup, deadline: deadline, calendar: utc)
         let tick = try #require(UsagePace(window: window, now: setup - 37, calendar: utc, weeklyGoal: goal))
-        #expect(tick.goal?.milestone == setup + day)
+        #expect(tick.goal?.milestone == start + day)
         #expect(tick.goal?.timeLeft == deadline.timeIntervalSince(setup))
         for language in [AppLanguage.english, .simplifiedChinese] {
             let text = UsageFormat.paceHelp(tick, language: language, calendar: utc)
@@ -127,7 +137,7 @@ struct WeeklyUsageGoalTests {
         let deadline = start + 36 * hour
         goal.schedule(with: window, now: now, deadline: deadline, calendar: utc)
         let pace = try #require(UsagePace(window: window, now: now, calendar: utc, weeklyGoal: goal))
-        #expect(abs(pace.target - (20 + 80 * 24 / 35.5)) < 0.0001)
+        #expect(abs(pace.target - (20 + 80 * 23.5 / 35.5)) < 0.0001)
         #expect(pace.validUntil == deadline - day)
         let due = try #require(UsagePace(window: window, now: deadline, calendar: utc, weeklyGoal: goal))
         #expect(due.goal?.state == .overdue)
@@ -265,7 +275,7 @@ struct WeeklyUsageGoalTests {
     @Test func theHintIncludesTheGapAndTimeRemaining() throws {
         let third = try pace(30, after: 2.5)
         let zh = UsageFormat.paceHelp(third, language: .simplifiedChinese)
-        #expect(zh.contains("前用到 48%"))
+        #expect(zh.contains("前用到 46.7%"))
         #expect(zh.contains("还差 50%"))
         #expect(zh.contains("2 天 12 小时"))
         let en = UsageFormat.paceHelp(third, language: .english)
@@ -273,5 +283,99 @@ struct WeeklyUsageGoalTests {
         #expect(en.contains("2d 12h"))
         let done = try pace(80, after: 3)
         #expect(UsageFormat.paceHelp(done, language: .simplifiedChinese) == "已达标 80%")
+    }
+}
+
+@MainActor
+struct WeeklyOpeningTests {
+    private let day: TimeInterval = 86400
+    private let start = Date(timeIntervalSince1970: 0)
+    private let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
+
+    private func read(
+        _ used: Double, at now: Date, settings: UsageSettings, provider: UsageProvider = .codex,
+        prior: UsageStatus? = nil, reset: Date? = nil, calendar: Calendar? = nil
+    ) -> UsageWindow {
+        let weekly = UsageWindow(duration: 7 * day, percent: used, resetsAt: reset ?? start + 7 * day)
+        let session = UsageWindow(duration: 18000, percent: 80, resetsAt: now + 3600)
+        var report = UsageReport(plan: "", windows: [session, weekly])
+        settings.recordWeeklyOpening(in: &report, for: provider, now: now, prior: prior, calendar: calendar ?? utc)
+        #expect(report.windows[0] == session)
+        return report.windows[1]
+    }
+
+    @Test func previousSpendingChangesTheNextTargetInBothDirectionsAndSurvivesRelaunch() throws {
+        let suite = "WeeklyOpeningTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = UsageSettings(defaults: defaults)
+        var goal = WeeklyUsageGoal()
+        goal.percent = 80
+        let initial = read(0, at: start, settings: settings)
+        goal.schedule(with: initial, now: start, deadline: start + 5 * day, calendar: utc)
+        for (provider, used, expected) in [(UsageProvider.codex, 40.0, 50.0), (.claude, 20.0, 35.0)] {
+            let morning = read(used, at: start + day, settings: settings, provider: provider)
+            let pace = try #require(UsagePace(window: morning, now: start + day, calendar: utc, weeklyGoal: goal))
+            #expect(pace.target == expected)
+            let later = start + 2 * day - 1
+            let reopened = UsageSettings(defaults: defaults)
+            let evening = read(43, at: later, settings: reopened, provider: provider, reset: start + 7 * day + 30)
+            let fixed = try #require(UsagePace(window: evening, now: later, calendar: utc, weeklyGoal: goal))
+            #expect(fixed.target == expected)
+            #expect(fixed.validUntil == start + 2 * day)
+            let regular = try #require(UsagePace(window: evening, now: later, calendar: utc))
+            #expect(abs(regular.target - (used + (100 - used) / 6)) < 0.0001)
+        }
+        // Yesterday's adjusted goal was 50%, even though the original plan said 32%.
+        let today = read(44, at: start + 2 * day, settings: settings)
+        let lagging = try #require(UsagePace(window: today, now: start + 2 * day, calendar: utc, weeklyGoal: goal))
+        #expect(lagging.target == 56)
+        #expect(lagging.goal?.state == .behind)
+    }
+
+    @Test func anActivePanelKeepsItsMidnightReadingButAStaleReadingIsNotReused() throws {
+        let suite = "WeeklyOpeningTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = UsageSettings(defaults: defaults)
+        let before = read(25, at: start + day - 60, settings: settings)
+        let prior = UsageStatus(state: .ok, report: UsageReport(plan: "", windows: [before]), checkedAt: start + day - 60)
+        let atMidnight = try #require(UsagePace(window: before, now: start + day, calendar: utc))
+        let after = read(30, at: start + day + 120, settings: settings, prior: prior)
+        #expect(after.weeklyOpening?.current.used == 25)
+        #expect(UsagePace(window: after, now: start + day + 120, calendar: utc)?.target == atMidnight.target)
+        let woke = read(55, at: start + 3 * day + 3600, settings: settings, prior: prior)
+        #expect(woke.weeklyOpening?.current.used == 55)
+        let next = read(3, at: start + 3 * day + 4000, settings: settings, reset: start + 9 * day)
+        #expect(next.weeklyOpening?.current.used == 3)
+        #expect(next.weeklyOpening?.previous == nil)
+        settings.clearWeeklyOpening(for: .codex)
+        let other = read(60, at: start + 3 * day + 5000, settings: settings, reset: start + 9 * day)
+        #expect(other.weeklyOpening?.current.used == 60)
+    }
+
+    @Test func weeklyGoalsFollowLocalMidnightOnShortAndLongDays() throws {
+        let suite = "WeeklyOpeningTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = UsageSettings(defaults: defaults)
+        var toronto = Calendar(identifier: .gregorian)
+        toronto.timeZone = try #require(TimeZone(identifier: "America/Toronto"))
+        for (month, date, hours) in [(3, 8, 23.0), (11, 1, 25.0)] {
+            let midnight = try #require(toronto.date(from: DateComponents(year: 2026, month: month, day: date)))
+            let setup = midnight - day / 2
+            let reset = midnight + 5 * day
+            let first = read(10, at: setup, settings: settings, reset: reset, calendar: toronto)
+            var goal = WeeklyUsageGoal()
+            goal.schedule(with: first, now: setup, deadline: midnight + 3 * day, calendar: toronto)
+            let window = read(40, at: midnight, settings: settings, reset: reset, calendar: toronto)
+            let pace = try #require(UsagePace(window: window, now: midnight, calendar: toronto, weeklyGoal: goal))
+            #expect(pace.validUntil == midnight + hours * 3600)
+            #expect(abs(pace.target - (40 + 60 * hours / 72)) < 0.0001)
+        }
     }
 }

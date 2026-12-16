@@ -107,6 +107,10 @@ public final class UsageSettings {
         "NotchUsageWeeklyGoal.\(provider.rawValue)"
     }
 
+    private static func openingKey(_ provider: UsageProvider) -> String {
+        "NotchUsageWeeklyOpening.\(provider.rawValue)"
+    }
+
     /// In `UsageProvider.allCases` order; none until the user picks some.
     /// Saved as the providers' raw values; unknown saved values are ignored.
     public private(set) var shownProviders: [UsageProvider] {
@@ -135,6 +139,46 @@ public final class UsageSettings {
             goals[provider] = newValue
             defaults.set(data, forKey: Self.goalKey(provider))
         }
+    }
+
+    /// Freeze each day's opening across refreshes and launches. When the panel
+    /// was open at midnight, keep the fresh reading the timeline used then;
+    /// after a gap, the first successful live read is our best estimate.
+    func recordWeeklyOpening(
+        in report: inout UsageReport, for provider: UsageProvider, now: Date,
+        prior: UsageStatus? = nil, calendar: Calendar = .current
+    ) {
+        guard let index = report.windows.firstIndex(where: { WeeklyUsageGoal.accepts($0, at: now) }),
+              let reset = report.windows[index].resetsAt else { return }
+        let key = Self.openingKey(provider)
+        let day = calendar.startOfDay(for: now)
+        let saved = defaults.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode(WeeklyOpening.self, from: $0) }
+            .flatMap { $0.matches(reset) ? $0 : nil }
+        if let saved, saved.current.start == day {
+            report.windows[index].weeklyOpening = saved
+            return
+        }
+
+        var used = report.windows[index].percent
+        if let prior, prior.state == .ok, let checked = prior.checkedAt, checked < day,
+           day.timeIntervalSince(checked) <= UsageRefreshPolicy.staleAfter,
+           now.timeIntervalSince(day) <= UsageRefreshPolicy.staleAfter,
+           let window = prior.report?.windows.first(where: { WeeklyUsageGoal.accepts($0, at: day) }),
+           let priorReset = window.resetsAt, abs(priorReset.timeIntervalSince(reset)) <= 60 {
+            used = window.percent
+        }
+        let opening = WeeklyOpening(
+            reset: reset,
+            current: .init(start: day, used: used),
+            previous: saved.flatMap { $0.current.start < day ? $0.current : nil }
+        )
+        report.windows[index].weeklyOpening = opening
+        if let data = try? JSONEncoder().encode(opening) { defaults.set(data, forKey: key) }
+    }
+
+    func clearWeeklyOpening(for provider: UsageProvider) {
+        defaults.removeObject(forKey: Self.openingKey(provider))
     }
 
     /// Called only for successful live reads, never for a debug sample or a
