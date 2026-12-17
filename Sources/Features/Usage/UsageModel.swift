@@ -5,7 +5,7 @@ import Observation
 /// Each provider's usage and how its last refresh went. Refreshes only when a
 /// usage view asks (`refreshIfNeeded`, from the visible gauge or Home module),
 /// the settings pane appears, a provider is turned on, a sign-in window closes,
-/// or Retry is pressed; nothing runs while no usage view is on screen. Full
+/// Retry is pressed, or the local Startup Page helper requests a report. Full
 /// reports stay in memory. The last bar values can bridge a cold start.
 @MainActor
 @Observable
@@ -65,6 +65,17 @@ public final class UsageModel {
 
     public func isRefreshing(_ provider: UsageProvider) -> Bool {
         sample == nil && refreshing.contains(provider)
+    }
+
+    /// The island may be collapsed. Join an existing refresh and respect the
+    /// same freshness and failure backoff as a visible usage view.
+    func sharedUsage(for provider: UsageProvider) async -> SharedUsageReport? {
+        guard settings.isShown(provider), sample == nil, signOutTasks[provider] == nil else { return nil }
+        refresh(provider)
+        await tasks[provider]?.value
+        guard settings.isShown(provider), sample == nil, signOutTasks[provider] == nil,
+              let status = statuses[provider] else { return nil }
+        return SharedUsageReport(status: status, provider: provider, goal: settings[weeklyGoal: provider], now: Date())
     }
 
     /// Refreshes each shown provider that is due (`UsageRefreshPolicy`).

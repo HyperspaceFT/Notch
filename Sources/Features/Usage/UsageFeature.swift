@@ -21,6 +21,7 @@ public final class UsageFeature: NotchFeature {
     public var isTabAvailable: Bool { !model.displayedProviders.isEmpty }
 
     private let model: UsageModel
+    private let bridge = UsageBridge()
     private weak var context: (any NotchContext)?
 
     public init() {
@@ -29,9 +30,11 @@ public final class UsageFeature: NotchFeature {
 
     public func activate(context: any NotchContext) {
         self.context = context
+        bridge.start(model: model)
     }
 
     public func deactivate() {
+        bridge.stop()
         model.stop()
         context = nil
     }
