@@ -111,6 +111,52 @@ public final class UsageSettings {
         "NotchUsageWeeklyOpening.\(provider.rawValue)"
     }
 
+    /// Only the numbers needed to draw the bars, never a provider's response,
+    /// account information, or the state controlling the next refresh.
+    private struct CachedBars: Codable {
+        struct Bar: Codable {
+            let duration: TimeInterval?
+            let percent: Double
+            let resetsAt: Date?
+        }
+
+        let savedAt: Date
+        let bars: [Bar]
+    }
+
+    private static func barsKey(_ provider: UsageProvider) -> String {
+        "NotchUsageLastBars.\(provider.rawValue)"
+    }
+
+    func saveBars(_ report: UsageReport, for provider: UsageProvider, now: Date) {
+        let bars = report.windows.map {
+            CachedBars.Bar(duration: $0.duration, percent: $0.percent, resetsAt: $0.resetsAt)
+        }
+        guard !bars.isEmpty, let data = try? JSONEncoder().encode(CachedBars(savedAt: now, bars: bars)) else { return }
+        defaults.set(data, forKey: Self.barsKey(provider))
+    }
+
+    func cachedBars(for provider: UsageProvider, now: Date) -> UsageReport? {
+        guard let data = defaults.data(forKey: Self.barsKey(provider)),
+              let cached = try? JSONDecoder().decode(CachedBars.self, from: data),
+              cached.savedAt <= now else { return nil }
+        let windows = cached.bars.compactMap { bar -> UsageWindow? in
+            // A short session can expire while the weekly limit is still useful.
+            let expiry = bar.resetsAt ?? cached.savedAt.addingTimeInterval(bar.duration ?? 86400)
+            guard expiry > now, bar.percent >= 0, bar.percent < Double(Int.max) else { return nil }
+            var window = UsageWindow(duration: bar.duration, percent: bar.percent, resetsAt: bar.resetsAt)
+            if bar.duration == WeeklyUsageGoal.week, let reset = bar.resetsAt {
+                window.weeklyOpening = savedOpening(for: provider, reset: reset)
+            }
+            return window
+        }
+        return windows.isEmpty ? nil : UsageReport(plan: "", windows: windows)
+    }
+
+    func clearBars(for provider: UsageProvider) {
+        defaults.removeObject(forKey: Self.barsKey(provider))
+    }
+
     /// In `UsageProvider.allCases` order; none until the user picks some.
     /// Saved as the providers' raw values; unknown saved values are ignored.
     public private(set) var shownProviders: [UsageProvider] {
@@ -141,6 +187,12 @@ public final class UsageSettings {
         }
     }
 
+    private func savedOpening(for provider: UsageProvider, reset: Date) -> WeeklyOpening? {
+        defaults.data(forKey: Self.openingKey(provider))
+            .flatMap { try? JSONDecoder().decode(WeeklyOpening.self, from: $0) }
+            .flatMap { $0.matches(reset) ? $0 : nil }
+    }
+
     /// Freeze each day's opening across refreshes and launches. When the panel
     /// was open at midnight, keep the fresh reading the timeline used then;
     /// after a gap, the first successful live read is our best estimate.
@@ -152,9 +204,7 @@ public final class UsageSettings {
               let reset = report.windows[index].resetsAt else { return }
         let key = Self.openingKey(provider)
         let day = calendar.startOfDay(for: now)
-        let saved = defaults.data(forKey: key)
-            .flatMap { try? JSONDecoder().decode(WeeklyOpening.self, from: $0) }
-            .flatMap { $0.matches(reset) ? $0 : nil }
+        let saved = savedOpening(for: provider, reset: reset)
         if let saved, saved.current.start == day {
             report.windows[index].weeklyOpening = saved
             return

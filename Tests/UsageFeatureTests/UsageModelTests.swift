@@ -105,3 +105,77 @@ struct CodexHeaderTests {
         #expect(CodexUsage.usageHeaders(token: "t", accountID: nil) == ["Authorization": "Bearer t"])
     }
 }
+
+@MainActor
+struct UsageBarCacheTests {
+    private func reopened(_ defaults: UserDefaults) -> UsageModel {
+        UsageModel(settings: UsageSettings(defaults: defaults), webSession: UsageWebSession(defaults: defaults))
+    }
+
+    @Test func coldStartShowsTheLastBarsButStillRefreshesImmediately() throws {
+        try withModel { model, defaults in
+            let now = Date()
+            let report = UsageSample.report(for: .codex, now: now)
+            model.applyRefresh(.success(report), for: .codex, now: now)
+            let restored = reopened(defaults)
+            let status = restored.status(of: .codex)
+            #expect(status.state == .loading)
+            #expect(status.checkedAt == nil)
+            #expect(status.report?.windows == model.status(of: .codex).report?.windows)
+            #expect(status.report?.plan == "")
+            #expect(restored.weeklyWindow(for: .codex, now: now) == nil)
+            #expect(restored.status(of: .claude).report == nil)
+
+            // Cancel before yielding the main actor so no real request starts.
+            restored.settings.setProvider(.codex, shown: true)
+            restored.refreshIfNeeded()
+            #expect(restored.isRefreshing(.codex))
+            #expect(restored.status(of: .codex).report == status.report)
+            restored.stop()
+            var updated = report
+            updated.windows[0].percent = 84
+            restored.applyRefresh(.success(updated), for: .codex, now: Date())
+            #expect(restored.status(of: .codex).state == .ok)
+            #expect(reopened(defaults).status(of: .codex).report?.windows.first?.percent == 84)
+            let live = try #require(restored.status(of: .codex).report)
+            restored.refresh(.codex, force: true)
+            #expect(restored.status(of: .codex).report == live)
+            restored.stop()
+        }
+    }
+
+    @Test func failuresAndSamplesDoNotReplaceTheLastSuccessfulRead() {
+        withModel { model, defaults in
+            let now = Date()
+            let report = UsageSample.report(for: .claude, now: now)
+            model.applyRefresh(.success(report), for: .claude, now: now)
+            let live = model.status(of: .claude).report
+            model.applyRefresh(.failure(.failed(.network)), for: .claude, now: now)
+            model.applyRefresh(.success(UsageReport(plan: "", windows: [])), for: .claude, now: now)
+            #expect(model.status(of: .claude).report == live)
+            model.showSample(.reports(now: now))
+            model.dropSample()
+            let restored = reopened(defaults)
+            #expect(restored.status(of: .claude).report?.windows.map(\.percent) == report.windows.map(\.percent))
+            #expect(restored.status(of: .codex).report == nil)
+            restored.applyRefresh(.failure(.signedOut), for: .claude, now: now)
+            #expect(restored.status(of: .claude).report == nil)
+            #expect(reopened(defaults).status(of: .claude).report == nil)
+        }
+    }
+
+    @Test func expiredWindowsAreDroppedIndividuallyAndAccountChangesClearTheCache() {
+        withModel { model, defaults in
+            let now = Date()
+            let report = UsageSample.report(for: .codex, now: now)
+            model.applyRefresh(.success(report), for: .codex, now: now)
+            let weekly = model.settings.cachedBars(for: .codex, now: now + 5 * 3600)
+            #expect(weekly?.windows.map(\.duration) == [7 * 86400])
+            #expect(model.settings.cachedBars(for: .codex, now: now + 7 * 86400) == nil)
+            model.signInWindowClosed(.codex)
+            model.stop()
+            #expect(model.status(of: .codex).report == nil)
+            #expect(reopened(defaults).status(of: .codex).report == nil)
+        }
+    }
+}

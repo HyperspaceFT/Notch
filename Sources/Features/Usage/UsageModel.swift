@@ -5,8 +5,8 @@ import Observation
 /// Each provider's usage and how its last refresh went. Refreshes only when a
 /// usage view asks (`refreshIfNeeded`, from the visible gauge or Home module),
 /// the settings pane appears, a provider is turned on, a sign-in window closes,
-/// or Retry is pressed; nothing runs while no usage view is on screen. Reports
-/// stay in memory.
+/// or Retry is pressed; nothing runs while no usage view is on screen. Full
+/// reports stay in memory. The last bar values can bridge a cold start.
 @MainActor
 @Observable
 public final class UsageModel {
@@ -38,6 +38,13 @@ public final class UsageModel {
     init(settings: UsageSettings, webSession: UsageWebSession) {
         self.settings = settings
         self.webSession = webSession
+        let now = Date()
+        for provider in UsageProvider.allCases {
+            if let report = settings.cachedBars(for: provider, now: now) {
+                // Never treat a placeholder as a fresh read or a goal baseline.
+                statuses[provider] = UsageStatus(state: .loading, report: report, checkedAt: nil)
+            }
+        }
     }
 
     /// The providers the views show: the sample's while one shows, else the user's choice.
@@ -116,6 +123,7 @@ public final class UsageModel {
         // Another account can have the same weekly reset but a different baseline.
         if settings[weeklyGoal: provider].isEnabled { settings[weeklyGoal: provider].isEnabled = false }
         settings.clearWeeklyOpening(for: provider)
+        settings.clearBars(for: provider)
         statuses[provider] = UsageStatus(state: .signedOut, report: nil, checkedAt: Date())
         let id = signOutIDs[provider, default: 0] + 1
         signOutIDs[provider] = id
@@ -134,6 +142,9 @@ public final class UsageModel {
     /// window switched accounts.
     public func signInWindowClosed(_ provider: UsageProvider) {
         dropSample()
+        // The old account's values must not appear under a new sign-in.
+        settings.clearBars(for: provider)
+        statuses[provider] = nil
         if provider == .claude {
             claudeOrganization.organization = nil
         }
@@ -193,20 +204,28 @@ public final class UsageModel {
         guard generations[provider, default: 0] == generation, !Task.isCancelled else { return }
         tasks[provider] = nil
         refreshing.remove(provider)
+        applyRefresh(result, for: provider, now: Date())
+    }
+
+    func applyRefresh(_ result: Result<UsageReport, UsageFetchError>, for provider: UsageProvider, now: Date) {
         // The previous report stays on screen beside the failure.
-        let now = Date()
         var status = statuses[provider] ?? UsageStatus()
         switch result {
+        case .success(let report) where report.windows.isEmpty:
+            status.state = .failed(.formatChanged)
         case .success(var report):
             settings.recordWeeklyOpening(in: &report, for: provider, now: now, prior: status)
             status.state = .ok
             status.report = report
             settings.reconcileGoal(for: provider, report: report, now: now)
+            settings.saveBars(report, for: provider, now: now)
         case .failure(.cancelled):
             // Not a failure: the previous status and its time stay.
             return
         case .failure(.signedOut):
             status.state = .signedOut
+            status.report = nil
+            settings.clearBars(for: provider)
         case .failure(.needsVerification):
             status.state = .needsVerification
         case .failure(.failed(let failure)):
